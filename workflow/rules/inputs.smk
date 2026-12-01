@@ -68,11 +68,13 @@ rule fetch_reference_urls:
     shell:
         "cernopendata-client get-file-locations --recid {cfg.record_id} --protocol xrootd > {output}"
 
-# What the official reference was really made with, read from its files.
+# What the official reference was really made with, read from its files
+# (and, where those disagree on a release, from the files holding the jobs' lumis).
 rule reference_provenance:
     input:
         urls="reference_urls.txt",
-        metadata="record_metadata.json"
+        metadata="record_metadata.json",
+        job_inputs=JOB_INPUTS
     output:
         PROVENANCE
     container:
@@ -81,5 +83,5 @@ rule reference_provenance:
         """
         set -e
         source workflow/scripts/python_libs.sh uproot xrootd fsspec-xrootd
-        python3 workflow/scripts/reference_provenance.py {input.urls} {output} 2 {input.metadata}
+        python3 workflow/scripts/reference_provenance.py {input.urls} {output} 2 {input.metadata} {input.job_inputs}
         """

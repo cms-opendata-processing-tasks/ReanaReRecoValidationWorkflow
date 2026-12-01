@@ -1,11 +1,15 @@
+import hashlib
 import json
 import re
+import struct
 import sys
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import uproot
 
 # Usage: reference_provenance.py <reference_urls.txt> <provenance.json> [max_files] [record_metadata.json]
+#            [job_inputs.txt]
 #
 # The release, global tag and SCRAM arch each production step of the
 # official reference was really made with, read from the reference files' own provenance (EDM
@@ -24,11 +28,20 @@ import uproot
 # dataset the record links (its MiniAOD, which holds the RECO and PAT
 # history) are read instead, given the record metadata.
 #
-# Writes {"processes": {"RECO": {"release": ..., "globaltag": ..., "scram_arch": ...}, ...},
+# A reconstruction process (name containing RECO) whose release differs
+# between the files, as when the prompt reco release changed with the run
+# (2011 heavy ion: CMSSW_4_4_2_patch5, then patch7), gets the release in
+# the process histories of the jobs' lumi sections (job_inputs.txt,
+# plan_inputs.py) as "job_release". Merged files mix both releases, so the
+# lumi sections are matched to their own histories.
+#
+# Writes {"processes": {"RECO": {"release": ..., "globaltag": ..., "scram_arch": ...,
+#                                ["job_release": ..., "job_files": [...]]}, ...},
 #         "files": [...], "notes": [...]}.
 urls_file, out_json = sys.argv[1], sys.argv[2]
 max_files = int(sys.argv[3]) if len(sys.argv) > 3 else 2
 metadata_json = sys.argv[4] if len(sys.argv) > 4 else ""
+job_inputs = sys.argv[5] if len(sys.argv) > 5 else ""
 
 
 def hexstr(h):
@@ -154,7 +167,147 @@ def parent_files(metadata_json, n):
     return urls
 
 
-urls = [l.strip() for l in open(urls_file) if l.strip().endswith(".root")][:max_files]
+def job_lumis(path):
+    """(run, lumi) pairs of the jobs' lumi ranges ("<file>\t<run>:<a>-<run>:<b>,...")."""
+    pairs = set()
+    for line in open(path):
+        ranges = line.rstrip("\n").split("\t", 1)[1] if "\t" in line else ""
+        for item in filter(None, ranges.split(",")):
+            ends = item.split("-")
+            (r1, l1), (r2, l2) = [tuple(int(x) for x in e.split(":")) for e in (ends[0], ends[-1])]
+            if r1 == r2:
+                pairs.update((r1, l) for l in range(l1, l2 + 1))
+    return pairs
+
+
+def files_with_lumis(urls, pairs, wanted=3):
+    """Reference files holding any of the (run, lumi) pairs, found from their
+    LuminosityBlocks trees (a few kB each), stopping once `wanted` are found."""
+    # LuminosityBlockAuxiliary stores its id as big-endian (run, lumi) uint32s.
+    patterns = [struct.pack(">II", r, l) for r, l in sorted(pairs)]
+
+    def scan(url):
+        try:
+            blobs = uproot.open(url, timeout=300)["LuminosityBlocks"]["LuminosityBlockAuxiliary"].array(
+                uproot.AsJagged(uproot.AsDtype("u1")), library="np")
+            data = b"".join(bytes(b) for b in blobs)
+            return url if any(p in data for p in patterns) else None
+        except Exception as e:
+            print("%s: %r" % (url, e))
+            return None
+
+    found = []
+    with ThreadPoolExecutor(16) as pool:
+        for start in range(0, len(urls), 64):
+            found += [u for u in pool.map(scan, urls[start:start + 64]) if u]
+            if len(found) >= wanted:
+                break
+    return found[:wanted]
+
+
+def string_vector(raw, i, n):
+    """n length-prefixed strings of a streamed vector<string> starting at i."""
+    if raw[i] != 0x40:
+        raise ValueError("no vector at %d" % i)
+    i += 6  # byte count and version
+    out = []
+    for _ in range(n):
+        out.append(raw[i + 1:i + 1 + raw[i]].decode())
+        i += 1 + raw[i]
+    return out, i
+
+
+# A history's streamed start: its length (uint32 < 10) and the names
+# vector's header, then the first name.
+HISTORY_START = re.compile(rb"\x00\x00\x00[\x01-\x09]@...\x00\t", re.DOTALL)
+
+
+def process_histories(f):
+    """{history ID: {process name: release}} of an EDM file. A history's ID is the MD5 of "<name> <pset id> <release> <pass id> "
+    over its processes (edm::ProcessHistory::id() up to CMSSW 7)."""
+    raw = b"".join(bytes(x) for x in f["MetaData"]["ProcessHistory"].array(
+        uproot.AsJagged(uproot.AsDtype("u1")), library="np"))
+    histories, i = {}, 0
+    while True:
+        m = HISTORY_START.search(raw, i)
+        if not m:
+            return histories
+        n = raw[m.start() + 3]
+        try:
+            names, i = string_vector(raw, m.start() + 4, n)
+            ids = []
+            for _ in range(n):  # ParameterSetIDs: two object headers, then 16 bytes
+                if raw[i + 10:i + 17] != b"@\x00\x00\x13\x00\t\x10":
+                    raise ValueError("no ParameterSetID at %d" % i)
+                ids.append(raw[i + 17:i + 33].hex())
+                i += 33
+            releases, i = string_vector(raw, i, n)
+            passes, i = string_vector(raw, i, n)
+        except (ValueError, IndexError):
+            i = m.end()
+            continue
+        key = "".join("%s %s %s %s " % pc for pc in zip(names, ids, releases, passes))
+        histories[hashlib.md5(key.encode()).hexdigest()] = {
+            name: rel.strip('"') for name, rel in zip(names, releases)}
+
+
+def lumi_histories(f):
+    """{(run, lumi): history ID} from the LuminosityBlockAuxiliary entries:
+    the history ID (a 16-byte string), then the LuminosityBlockID object
+    (byte count 0x0e) holding big-endian run and lumi numbers."""
+    out = {}
+    for blob in f["LuminosityBlocks"]["LuminosityBlockAuxiliary"].array(
+            uproot.AsJagged(uproot.AsDtype("u1")), library="np"):
+        b = bytes(blob)
+        k = b.find(b"\x00\t\x10")
+        p = b.find(b"@\x00\x00\x0e", k + 19)
+        if k >= 0 and p >= 0:
+            out[struct.unpack(">II", b[p + 10:p + 18])] = b[k + 3:k + 19].hex()
+    return out
+
+
+def add_job_releases(result, all_urls, job_inputs):
+    """job_release for reconstruction processes whose release differs between
+    files: the release in the process histories of the jobs' own lumi sections.
+    Merged files mix runs reconstructed with different releases, so whole
+    files don't settle it."""
+    mixed = [n for n, e in result["processes"].items() if "RECO" in n.upper() and len(e["all_releases"]) > 1]
+    if not mixed:
+        return
+    pairs = job_lumis(job_inputs)
+    if not pairs:
+        result["notes"].append("%s: releases differ between files, and the jobs have no lumi ranges to pick one"
+                               % ", ".join(mixed))
+        return
+    matched = files_with_lumis(all_urls, pairs)
+    print("Files holding the jobs' lumi sections: %s" % (matched or "none"))
+    found = {name: set() for name in mixed}
+    files = set()
+    for url in matched:
+        try:
+            f = uproot.open(url, timeout=300)
+            histories = process_histories(f)
+            for pair, hid in lumi_histories(f).items():
+                if pair in pairs and hid in histories:
+                    files.add(url)
+                    for name in mixed:
+                        if name in histories[hid]:
+                            found[name].add(histories[hid][name])
+        except Exception as e:
+            result["notes"].append("%s: could not read the lumi sections' histories: %r" % (url, e))
+    for name in mixed:
+        releases = sorted(found[name])
+        if len(releases) == 1:
+            result["processes"][name]["job_release"] = releases[0]
+            result["processes"][name]["job_files"] = sorted(files)
+            print("%s: %s in the jobs' lumi sections" % (name, releases[0]))
+        else:
+            result["notes"].append("%s: the jobs' lumi sections don't settle one release (%s)"
+                                   % (name, releases or "no lumi section history found"))
+
+
+all_urls = [l.strip() for l in open(urls_file) if l.strip().endswith(".root")]
+urls = all_urls[:max_files]
 result = {"processes": {}, "files": [], "notes": []}
 merged = {}
 read_files(urls, result, merged)
@@ -180,11 +333,14 @@ for name, m in merged.items():
         result["notes"].append("%s: reference files disagree on the SCRAM arch: %s" % (name, sorted(m["scram_archs"])))
     result["processes"][name] = entry
 
+if job_inputs and result["files"] and result["files"][0] in all_urls:
+    add_job_releases(result, all_urls, job_inputs)
+
 json.dump(result, open(out_json, "w"), indent=1)
 for name, e in sorted(result["processes"].items()):
-    if name not in STEP_PROCESSES:
+    if name not in STEP_PROCESSES and "RECO" not in name.upper():
         continue
-    print("%-10s release %-30s global tag %-25s arch %s" % (name, e["release"] or e["all_releases"],
+    print("%-10s release %-30s global tag %-25s arch %s" % (name, e["release"] or e.get("job_release") or e["all_releases"],
                                                             e["globaltag"] or e["all_globaltags"],
                                                             e["scram_arch"] or e["all_scram_archs"]))
 for n in result["notes"]:

@@ -11,6 +11,10 @@
 # (plan_inputs.py). Writes results/<step>_<job>.root, its log in
 # step_logs/<step>_<job>.log, time, memory and hardware in results/metrics/,
 # and results/<step>_<job>_confirm.txt when done.
+#
+# A step runs the cmsRun passes recipe/<step>.passes lists ("<pass> <recipe>"
+# per line, resolve_recipe.py): usually only itself, but a rereco of prompt
+# RECO first runs a prompt reco pass, whose output the step then reads.
 set -e
 
 PLAN=""
@@ -82,20 +86,40 @@ if [ -n "$PLAN" ]; then
     INPUT=${INPUT:-$MGM/$(echo "$LINE" | cut -f1)}
 fi
 
-# The CPU vendor can change the output (docs/known-issues.md): record it.
-HOST_FILE=results/metrics/${STEP}_${JOB}.host
-printf '%s\t%s\t%s\t%s\tran\n' "$(hostname)" "$(grep -m1 '^vendor_id' /proc/cpuinfo | cut -d: -f2 | xargs)" \
-    "$(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2 | xargs)" "$(nproc)" > "$HOST_FILE"
+PASSES=recipe/$STEP.passes
+[ -s "$PASSES" ] || fail "No passes for $STEP in $PASSES"
 
-# The work area goes in its own temporary directory, removed even after a failure.
-WORK_TMP=$(mktemp -d)
+# The CPU vendor can change the output (docs/known-issues.md): record it.
+HOST_LINE=$(printf '%s\t%s\t%s\t%s\tran' "$(hostname)" "$(grep -m1 '^vendor_id' /proc/cpuinfo | cut -d: -f2 | xargs)" \
+    "$(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2 | xargs)" "$(nproc)")
+
+: > "$STEP_LOG"
 STATUS=0
-TMPDIR=$WORK_TMP /usr/bin/time -f "%e\t%M" -o "results/metrics/${STEP}_${JOB}.tsv" \
-    bash "$SCRIPTS/cmsrun_step.sh" --step "$STEP" --job "$JOB" --recipe "recipe/$STEP.sh" --input "$INPUT" \
-    --events "$EVENTS" --lumis "$LUMIS" --threads 1 > "$STEP_LOG" 2>&1 || STATUS=$?
-rm -rf "$WORK_TMP"
+FAILED_PASS=""
+INTERMEDIATE=""
+PASS_INPUT=$INPUT
+PASS_LUMIS=$LUMIS
+while read -r PASS RECIPE; do
+    [ -n "$PASS" ] || continue
+    echo "$HOST_LINE" > "results/metrics/${PASS}_${JOB}.host"
+    # The work area goes in its own temporary directory, removed even after a failure.
+    WORK_TMP=$(mktemp -d)
+    TMPDIR=$WORK_TMP /usr/bin/time -f "%e\t%M" -o "results/metrics/${PASS}_${JOB}.tsv" \
+        bash "$SCRIPTS/cmsrun_step.sh" --step "$PASS" --job "$JOB" --recipe "$RECIPE" --input "$PASS_INPUT" \
+        --events "$EVENTS" --lumis "$PASS_LUMIS" --threads 1 >> "$STEP_LOG" 2>&1 || STATUS=$?
+    rm -rf "$WORK_TMP"
+    if [ "$STATUS" != "0" ]; then FAILED_PASS=$PASS; break; fi
+    if [ "$PASS" != "$STEP" ]; then
+        # The next pass reads all of this one's events.
+        INTERMEDIATE="$INTERMEDIATE results/${PASS}_${JOB}.root"
+        PASS_INPUT=file:results/${PASS}_${JOB}.root
+        PASS_LUMIS=""
+    fi
+done < "$PASSES"
+# shellcheck disable=SC2086
+[ -z "$INTERMEDIATE" ] || rm -f $INTERMEDIATE
 cat "$STEP_LOG"
 
-[ "$STATUS" = "0" ] || fail "$STEP of job $JOB failed with status $STATUS, see $STEP_LOG"
+[ "$STATUS" = "0" ] || fail "$FAILED_PASS pass of $STEP, job $JOB, failed with status $STATUS, see $STEP_LOG"
 echo "$STEP step done" > "$CONFIRM"
 finish 0

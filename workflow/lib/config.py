@@ -1,25 +1,28 @@
-"""Workflow parameters: parsing, profile choice and validation.
+"""Workflow parameters: parsing, what the record implies, and validation.
 
 The Snakefile calls load_settings(config) once; rules only read the
 returned Settings. Plain Python (3.8, the REANA engine's)
 """
-import glob
 import http.client
 import json
 import os
 import time
 import urllib.request
 
-import yaml
+import record
 
 OPENDATA_API = "https://opendata.cern.ch/api/records/"
 REANA_COMPAT_VERSIONS = ("0.9", "none")
 COMPARISON_TIERS = ("nanoaod", "aod")
-# Recipe fields a recipe_override may set, per step.
-OVERRIDE_FIELDS = ("release", "global_tag", "scram_arch", "config")
+# Recipe fields a recipe_override may set, per step ("image" only matters
+# when the Snakefile is parsed: it sets the step's container).
+OVERRIDE_FIELDS = ("release", "global_tag", "scram_arch", "config", "image")
+# Steps a recipe_override may name besides the record's: the earlier
+# reconstruction pass resolve_recipe.py may find in the provenance.
+EXTRA_OVERRIDE_STEPS = ("prompt",)
 # reana-client parses the Snakefile with no parameters to validate it: then
-# there is no record to choose the profile by.
-FALLBACK_PROFILE = "run2_ul_nanoaod"
+# there is no record, and this placeholder chain is used.
+PLACEHOLDER_STEPS = ["reco"]
 
 
 def fetch_record(recid, attempts=3):
@@ -36,27 +39,34 @@ def fetch_record(recid, attempts=3):
             time.sleep(5)
 
 
-def load_profiles(profiles_dir):
-    profiles = {}
-    for path in sorted(glob.glob(os.path.join(profiles_dir, "*.yaml"))):
-        with open(path) as f:
-            profiles[os.path.splitext(os.path.basename(path))[0]] = yaml.safe_load(f)
-    return profiles
+def step_images(meta, steps, override):
+    """{step: image}: recipe_override's image, else the OS of the step's
+    SCRAM arch (override, else from its release: override, else the record's)."""
+    images = {}
+    for step in steps:
+        fields = override.get(step, {})
+        release = fields.get("release") or record.record_release(meta, step)
+        arch = fields.get("scram_arch") or record.scram_arch_for(release)
+        image = fields.get("image") or record.image_for_arch(arch)
+        if not image:
+            raise ValueError(
+                "No image for the %s step: the record gives no release for it%s. Set its release, scram_arch "
+                "or image in recipe_override, e.g. '{\"%s\": {\"release\": \"CMSSW_4_2_3\"}}'"
+                % (step, "" if not release else " that the release series table knows (%s)" % release, step))
+        images[step] = image
+    return images
 
 
-def profile_for_record(meta, profiles):
-    """The profile whose "records" block matches the record's year
-    (date_created), collision type and data tier."""
-    year = int(meta["date_created"][0])
-    collision = meta["collision_information"]["type"]
-    tier = meta["title"].rsplit("/", 1)[-1]
-    matches = [name for name, p in profiles.items()
-               if any(year in s["years"] and collision in s["collisions"] and tier in s["tiers"]
-                      for s in p.get("records", []))]
-    if len(matches) != 1:
-        raise ValueError("Record %s (%s, %d, %s) matches profiles %s: pass the profile parameter"
-                         % (meta.get("recid", "?"), meta["title"], year, collision, matches))
-    return matches[0]
+def validated_runs_table(meta, fetch):
+    """The record's linked lists of validated runs, as ValidatedRuns entries
+    (scripts/validated_runs.py) that apply to every run."""
+    linked = []
+    for recid in record.linked_recids(meta):
+        try:
+            linked.append(fetch(recid))
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            print("Linked record %s: %r, skipped" % (recid, error))
+    return [{"file": path} for path in record.validated_runs_files(linked)]
 
 
 def mgm_for(path):
@@ -83,24 +93,39 @@ def text(config, key, default=""):
 
 
 class Settings(object):
-    """Everything the rules need, resolved from the parameters and profile."""
+    """Everything the rules need, resolved from the parameters and the record."""
 
     def __init__(self, config, workflow_dir="workflow", workspace=".", fetch=fetch_record):
         self.record_id = text(config, "record_id")
-        self.profile, self.record_title = self._choose_profile(config, workflow_dir, fetch)
-        with open(os.path.join(workflow_dir, "profiles", self.profile + ".yaml")) as f:
-            profile = yaml.safe_load(f)
-        self.cmssw_image = profile["cmssw_image"]
-        self.steps = list(profile["steps"])
-        self.comparison_tier = profile["comparison_tier"]
-        self.validated_runs_table = profile.get("validated_runs", [])
-        self.step_recipes = profile.get("step_recipes", {})
+        self.recipe_override = parse_override(config.get("recipe_override", ""))
+        # The record decides the steps (its tier), each step's image (its
+        # release's build) and the validated runs (the lists it links).
+        if self.record_id:
+            meta = fetch(self.record_id)
+            meta.setdefault("recid", self.record_id)
+            self.record_title = meta["title"]
+            self.steps = record.steps_for(meta)
+            self.comparison_tier = record.comparison_for(meta)
+            self.images = step_images(meta, self.steps, self.recipe_override)
+            self.validated_runs_table = validated_runs_table(meta, fetch)
+            print("Record %s (%s): steps %s, images %s, %d list(s) of validated runs"
+                  % (self.record_id, self.record_title, ",".join(self.steps),
+                     ", ".join("%s %s" % (s, i.rsplit("/", 1)[-1]) for s, i in self.images.items()),
+                     len(self.validated_runs_table)))
+        else:
+            self.record_title = ""
+            self.steps = list(PLACEHOLDER_STEPS)
+            self.comparison_tier = "aod"
+            self.images = {s: record.IMAGE_BY_OS["slc7"] for s in self.steps}
+            self.validated_runs_table = []
         self.first_step, self.final_step = self.steps[0], self.steps[-1]
         if self.comparison_tier not in COMPARISON_TIERS:
             raise ValueError("comparison_tier must be one of %s (got '%s')"
                              % (", ".join(COMPARISON_TIERS), self.comparison_tier))
-        if self.comparison_tier == "nanoaod" and self.final_step != "nano":
-            raise ValueError("A nanoaod comparison needs the chain to end with the nano step")
+        unknown = set(self.recipe_override) - set(self.steps) - set(EXTRA_OVERRIDE_STEPS)
+        if unknown:
+            raise ValueError("recipe_override names steps %s not in the record's %s"
+                             % (sorted(unknown), self.steps))
 
         self.num_files = int(text(config, "num_files", "1"))
         self.events_per_job = int(text(config, "eventsPerJob", "1"))
@@ -147,22 +172,6 @@ class Settings(object):
 
         # Debugging only.
         self.lumis_to_process = text(config, "lumis_to_process")
-        self.recipe_override = parse_override(config.get("recipe_override", ""))
-        unknown = set(self.recipe_override) - set(self.steps)
-        if unknown:
-            raise ValueError("recipe_override names steps %s not in the profile's %s" % (sorted(unknown), self.steps))
-
-    def _choose_profile(self, config, workflow_dir, fetch):
-        given = text(config, "profile")
-        if not self.record_id:
-            return given or FALLBACK_PROFILE, ""
-        if given:
-            return given, ""
-        meta = fetch(self.record_id)
-        meta.setdefault("recid", self.record_id)
-        name = profile_for_record(meta, load_profiles(os.path.join(workflow_dir, "profiles")))
-        print("Profile %s for record %s (%s)" % (name, self.record_id, meta["title"]))
-        return name, meta["title"]
 
     def step_before(self, step):
         """The step whose output this step reads ("" for the first)."""

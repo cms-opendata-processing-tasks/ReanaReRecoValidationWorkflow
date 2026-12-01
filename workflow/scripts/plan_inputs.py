@@ -22,7 +22,6 @@ parser.add_argument("candidates")
 parser.add_argument("job_inputs")
 parser.add_argument("--num-files", type=int, required=True)
 parser.add_argument("--mgm", required=True)
-# Profile's [{"first_run", "last_run", "file"}, ...]: which list covers which runs.
 parser.add_argument("--validated-runs-table", default="[]")
 parser.add_argument("--lumis", default="")
 args = parser.parse_args()

@@ -4,7 +4,6 @@
 reana-env.sh
 reana-qa-env.sh
 CMSSW_10_6_30
-results
 ADPS.lhe
 cmsDriver_command.txt
 Configuration/
@@ -12,11 +11,9 @@ test.py
 record_metadata.json
 plot_env
 reana-env-qa.sh
-plots
 Testing_fragment.py
 workflow/scripts/__pycache__
 __pycache__
 configs/
 tests/
 docs/
-published.json

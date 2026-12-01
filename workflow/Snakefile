@@ -17,14 +17,17 @@ OPENDATACLIENT_CONTAINER = "docker://cernopendata/cernopendata-client:latest"
 PYTHON_CONTAINER = "python:3.11-slim"
 # dasgoclient, and ROOT from CMSSW_10_6 for haddnano.
 CC7_CONTAINER = "docker://gitlab-registry.cern.ch/cms-cloud/cmssw-docker/cc7-cms"
-BASE_CONTAINER = "docker://" + cfg.cmssw_image
+
+def step_image(step):
+    """The CMSSW image a step runs in (lib/config.py: its build's OS)."""
+    return "docker://" + cfg.images[step]
 
 JOB_INPUTS = "job_inputs.txt"
 PROVENANCE = "reference_provenance.json"
 
 # Hooks for rules/reana094_htcondor.smk, which overrides them for REANA 0.9.4
 # (reana.cern.ch). The defaults are what REANA 0.95 needs.
-STEP_CONTAINER = BASE_CONTAINER
+STEP_CONTAINER = {step: step_image(step) for step in cfg.steps}
 STEP_RESOURCES = {
     "compute_backend": "htcondorcern",
     "htcondor_max_runtime": cfg.htcondor_max_runtime,

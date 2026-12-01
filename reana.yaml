@@ -4,7 +4,6 @@ inputs:
   - workflow/lib
   - workflow/rules
   - workflow/scripts
-  - workflow/profiles
   - workflow/raw_files
   - workflow/configs
   files:
@@ -14,8 +13,6 @@ inputs:
     # Official derived record (e.g. 30520 = /DisplacedJet/Run2016G-UL2016_MiniAODv2_NanoAODv9-v1/NANOAOD):
     # its methodology and provenance give the steps to rerun, its files are the reference.
     record_id: 30520
-    # Empty: the profile matching the record's year, collision type and tier.
-    profile: ""
     # Empty: the record's RAW parent in DAS, its files on CMS EOS disk (needs the grid proxy secret).
     raw_file_list: ""
     num_files: 1

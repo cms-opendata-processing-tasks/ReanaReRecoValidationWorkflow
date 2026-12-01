@@ -2,17 +2,26 @@
 config, and where each came from.
 
 Usage: resolve_recipe.py <record_metadata.json> <reference_provenance.json> <out_dir> <steps>
-           [--step-recipes JSON] [--override JSON] [--job-inputs job_inputs.txt]
+           [--override JSON] [--images JSON]
 
 Layers, a later one winning over an earlier one:
   record      the Open Data record's methodology text
   provenance  the official reference files' own provenance (reference_provenance.py)
-  profile     the profile's step_recipes (config command, release per run range)
   override    the recipe_override parameter (debugging)
 
-Writes, per step, <out_dir>/<step>.json (the recipe, with each value's source)
-and <out_dir>/<step>.sh (the same recipe as shell, which run_step.sh and
-stage_input.sh source: the SLC5 image has no JSON parser).
+The reco step's process in the provenance is its reconstruction process (a
+name containing RECO). Where the reference holds two, as the 2011 heavy-ion
+rereco of prompt RECO does (RECO, then ppRECO), the one with the record's
+release (else the newer release) is the step, and the other becomes a prompt
+reco pass run first in the same job: its release and global tag from the
+provenance, its config regenerated from the Tier-0 scenario of the
+collision type (RunPromptReco.py), overridable as recipe_override's "prompt".
+
+Writes, per step, <out_dir>/<step>.json (the recipe, with each value's source,
+and any earlier pass under "passes"), <out_dir>/<step>.sh (the same recipe as
+shell, which run_step.sh and stage_input.sh source: the SLC5 image has no
+JSON parser), <out_dir>/<step>_prompt.sh for a prompt pass, and
+<out_dir>/<step>.passes ("<pass> <recipe .sh>" per cmsRun pass, in order).
 """
 import argparse
 import html
@@ -20,27 +29,22 @@ import json
 import os
 import re
 import shlex
+import sys
 import urllib.request
 
-STEP_TYPE = {"prompt": "PROMPT", "reco": "RECO", "pat": "PAT", "nano": "NANO"}
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import record  # noqa: E402
 
-# Build each release series was produced with, when the provenance names none
-# (Run 1 files don't). The profile's image must match the OS in the arch.
-SCRAM_ARCH_BY_RELEASE_SERIES = {
-    "CMSSW_3_9_": "slc5_ia32_gcc434",  # 32-bit only
-    "CMSSW_4_2_": "slc5_amd64_gcc434",
-    "CMSSW_4_4_": "slc5_amd64_gcc434",
-    "CMSSW_5_3_": "slc5_amd64_gcc462",
-    "CMSSW_7_5_": "slc6_amd64_gcc491",
-    "CMSSW_7_6_": "slc6_amd64_gcc493",
-    "CMSSW_10_6_": "slc7_amd64_gcc700",
-}
+STEP_TYPE = record.STEP_TYPE
 
 # Data customisation the official reprocessing added to a record's cmsDriver
 # command (2010 records link no config): without it 2010 RECO differs in HF.
 CUSTOMISE_BY_RELEASE_SERIES = {
     "CMSSW_4_2_": "Configuration/GlobalRuns/reco_TLR_42X.customisePPData",
 }
+
+# Tier-0 scenario of a prompt reco pass, by the record's collision type.
+PROMPT_SCENARIO = {"PbPb": "HeavyIons", "pp": "pp"}
 
 OPENDATA_API = "https://opendata.cern.ch/api/records/"
 
@@ -53,6 +57,7 @@ class Recipe(object):
         self.values = {}
         self.sources = {}
         self.notes = []
+        self.earlier = None   # (process name, provenance entry) of an earlier reconstruction pass
 
     def set(self, field, value, source):
         if not value:
@@ -70,51 +75,136 @@ class Recipe(object):
         return self.values.get(field, "")
 
 
-def record_step(description, step_type):
-    """(release, global tag, step block) the record's methodology text gives
-    for a step, or None. Layouts:
-      Run 2: <strong>Step RECO </strong><br/>Release: CMSSW_10_6_8_patch1<br/>Global tag: ...<a href="/record/N">
-      Run 1: Step: RECO<br/>Release: CMSSW_5_3_7_patch5<br/>Global tag: FT_R_53_V18::All<br/><a href="/record/N">
-      2010:  Step: RECO<br/>Release: ...<br/>Global tag: ...<code>cmsDriver.py reco ...</code>
-    A step's block ends at the next </p>."""
-    pattern = re.compile(
-        r"Step:?\s*" + step_type + r"\s*(?:</strong>|<br\s*/?>).*?Release:\s*(CMSSW_[\w.]+).*?"
-        r"Global tag:\s*([\w:.\-]+)(.*?)</p>", re.DOTALL)
-    match = pattern.search(description)
-    return match.groups() if match else None
+record_step = record.record_step
 
 
-def provenance_entry(provenance, step, process_name, cmsdriver):
-    """The step's process in the reference provenance."""
+def entry_releases(entry):
+    return set(r for r in (entry.get("all_releases") or []) + [entry.get("release", "")] if r)
+
+
+def step_process(step, provenance, record_release, cmsdriver):
+    """((name, entry) of the step's process in the reference provenance,
+    (name, entry) of an earlier reconstruction pass or None)."""
     processes = provenance.get("processes", {})
-    if process_name:
-        return processes.get(process_name, {})
-    # A given cmsDriver command may name its own process (--process RERECO).
-    flag = re.search(r"--process[\s=]+(\w+)", cmsdriver or "")
-    return processes.get(STEP_TYPE[step]) or processes.get(flag.group(1) if flag else "", {})
+    if step != "reco":
+        return (STEP_TYPE[step], processes.get(STEP_TYPE[step], {})), None
+    reco = dict((n, e) for n, e in processes.items() if "RECO" in n.upper())
+    if not reco:
+        # A given cmsDriver command may name its own process (--process RERECO).
+        flag = re.search(r"--process[\s=]+(\w+)", cmsdriver or "")
+        name = flag.group(1) if flag else "RECO"
+        return (name, processes.get(name, {})), None
+    if len(reco) == 1:
+        return list(reco.items())[0], None
+    if len(reco) > 2:
+        raise ValueError("The reference provenance has %d reconstruction processes (%s): only a rerun step "
+                         "and one earlier pass are supported" % (len(reco), ", ".join(sorted(reco))))
+    matching = [n for n in reco if record_release in entry_releases(reco[n])]
+    if len(matching) == 1:
+        final = matching[0]
+    else:
+        final = max(reco, key=lambda n: max(record.release_key(r) for r in entry_releases(reco[n]) or ["0"]))
+    earlier = [n for n in reco if n != final][0]
+    return (final, reco[final]), (earlier, reco[earlier])
 
 
-def runs_of(job_inputs):
-    """Run numbers in the jobs' lumi ranges ("<path>\t<run>:<lumi>[-<run>:<lumi>],...")."""
-    runs = set()
-    for line in open(job_inputs):
-        for run in re.findall(r"(\d+):\d+", line.split("\t", 1)[1] if "\t" in line else ""):
-            runs.add(int(run))
-    return runs
+def finish(recipe, entry, override, image, record_gt, what):
+    """Checks a resolved recipe, sets its SCRAM arch, and checks that the
+    step's image (chosen from the record when the workflow was parsed) fits it."""
+    step_type = STEP_TYPE[recipe.step]
+    if not recipe.get("release") or not recipe.get("global_tag"):
+        raise ValueError("No %s release/global tag: %s; set them in recipe_override" % (step_type, what))
+    if not recipe.get("config"):
+        raise ValueError("No %s config: the record links none; give one in recipe_override" % step_type)
+
+    # The build the reference was made with: a release can exist for several
+    # compilers, which round floats differently.
+    release = recipe.get("release")
+    if not recipe.get("scram_arch"):
+        if entry.get("scram_arch") and entry.get("release") == release:
+            recipe.set("scram_arch", entry["scram_arch"], "reference provenance")
+        else:
+            arch = record.scram_arch_for(release)
+            if not arch:
+                raise ValueError("No SCRAM_ARCH known for %s: add its series to SCRAM_ARCH_BY_RELEASE_SERIES "
+                                 "(lib/record.py) or set scram_arch in recipe_override" % release)
+            recipe.set("scram_arch", arch, "release series table")
+
+    expected = record.image_for_arch(recipe.get("scram_arch"))
+    if image and expected and image != expected:
+        if override.get("image") or override.get("scram_arch"):
+            recipe.notes.append("runs in %s, not %s (the OS of %s), as recipe_override asks"
+                                % (image, expected, recipe.get("scram_arch")))
+        else:
+            raise ValueError("%s: %s (%s) needs %s, but the step was set up for %s from the record's release; "
+                             "set its image or release in recipe_override"
+                             % (recipe.step, release, recipe.get("scram_arch"), expected, image))
+
+    # The config sets the record's global tag (or its own): set the one used.
+    recipe.values["set_global_tag"] = recipe.get("global_tag") != record_gt
+    recipe.values["record_global_tag"] = record_gt
+    return recipe
 
 
-def release_for_runs(table, runs, step):
-    """The release a profile's run-range table gives the jobs' runs."""
-    releases = set()
-    for run in runs:
-        entry = next((e for e in table if e["first_run"] <= run <= e["last_run"]), None)
-        if entry is None:
-            raise ValueError("The profile's %s releases cover no range with run %d: add it" % (step, run))
-        releases.add(entry["release"])
-    if len(releases) > 1:
-        raise ValueError("The jobs' runs %s need different %s releases %s: run them separately"
-                         % (sorted(runs), step, sorted(releases)))
-    return releases.pop() if releases else ""
+def apply_override(recipe, override):
+    for field in ("release", "global_tag", "scram_arch"):
+        recipe.set(field, override.get(field, ""), "recipe_override")
+    if override.get("config"):
+        recipe.set("config", config_from_text(override["config"]), "recipe_override")
+
+
+def resolve(step, meta, provenance, override, image=""):
+    recipe = Recipe(step)
+    step_type = STEP_TYPE[step]
+
+    found = record_step(meta["methodology"]["description"], step_type)
+    record_gt = None
+    record_rel = ""
+    if found:
+        record_rel, record_gt, block = found
+        recipe.set("release", record_rel, "record")
+        recipe.set("global_tag", record_gt, "record")
+        recid = re.search(r"/record/(\d+)", block)
+        cmsdriver = re.search(r"<code>\s*(cmsDriver\.py\s.*?)\s*</code>", block, re.DOTALL)
+        if recid:
+            recipe.set("config", {"kind": "xrootd", "uri": config_record_uri(recid.group(1))},
+                       "record (config record %s)" % recid.group(1))
+        elif cmsdriver:
+            recipe.set("config", {"kind": "cmsdriver", "command": html.unescape(cmsdriver.group(1))},
+                       "record (cmsDriver command)")
+
+    given_config = override.get("config", "")
+    (name, entry), recipe.earlier = step_process(step, provenance, record_rel,
+                                                 given_config if given_config.startswith("cmsDriver.py") else "")
+    if provenance and not entry:
+        recipe.notes.append("no %s process in the reference provenance" % name)
+    source = "reference provenance" if name == step_type else "reference provenance (process %s)" % name
+    recipe.set("release", entry.get("release", ""), source)
+    recipe.set("global_tag", entry.get("globaltag", ""), source)
+
+    apply_override(recipe, override)
+    return finish(recipe, entry, override, image, record_gt,
+                  "the record gives no %s step and the reference provenance has none" % step_type)
+
+
+def resolve_prompt(meta, earlier, override, image=""):
+    """The prompt reco pass before a rereco of prompt RECO, from the
+    provenance's earlier reconstruction process."""
+    name, entry = earlier
+    recipe = Recipe("prompt")
+    source = "reference provenance (process %s)" % name
+    recipe.set("release", entry.get("release", ""), source)
+    recipe.set("release", entry.get("job_release", ""), source + ", files holding the jobs' lumis")
+    recipe.set("global_tag", entry.get("globaltag", ""), source)
+    collision = (meta.get("collision_information") or {}).get("type", "")
+    if collision in PROMPT_SCENARIO:
+        recipe.set("config", {"kind": "promptreco",
+                              "command": "RunPromptReco.py --scenario %s --reco" % PROMPT_SCENARIO[collision]},
+                   "Tier-0 scenario for %s collisions" % collision)
+    apply_override(recipe, override)
+    return finish(recipe, entry, override, image, None,
+                  "the reference's %s process (releases %s) gives none for the jobs' runs (run runs with "
+                  "different releases separately)" % (name, sorted(entry_releases(entry))))
 
 
 def config_from_text(text):
@@ -137,70 +227,6 @@ def config_record_uri(recid):
     if not files:
         raise ValueError("Configuration record %s has no files" % recid)
     return files[0]["uri"]
-
-
-def resolve(step, meta, provenance, step_recipe, override, runs):
-    recipe = Recipe(step)
-    step_type = STEP_TYPE[step]
-
-    found = record_step(meta["methodology"]["description"], step_type)
-    record_gt = None
-    if found:
-        release, record_gt, block = found
-        recipe.set("release", release, "record")
-        recipe.set("global_tag", record_gt, "record")
-        recid = re.search(r"/record/(\d+)", block)
-        cmsdriver = re.search(r"<code>\s*(cmsDriver\.py\s.*?)\s*</code>", block, re.DOTALL)
-        if recid:
-            recipe.set("config", {"kind": "xrootd", "uri": config_record_uri(recid.group(1))},
-                       "record (config record %s)" % recid.group(1))
-        elif cmsdriver:
-            recipe.set("config", {"kind": "cmsdriver", "command": html.unescape(cmsdriver.group(1))},
-                       "record (cmsDriver command)")
-
-    given_config = override.get("config") or step_recipe.get("config", "")
-    entry = provenance_entry(provenance, step, step_recipe.get("provenance_process", ""),
-                             given_config if given_config.startswith("cmsDriver.py") else "")
-    if provenance and not entry:
-        recipe.notes.append("no %s process in the reference provenance" % step_type)
-    recipe.set("release", entry.get("release", ""), "reference provenance")
-    recipe.set("global_tag", entry.get("globaltag", ""), "reference provenance")
-
-    if step_recipe.get("config"):
-        recipe.set("config", config_from_text(step_recipe["config"]), "profile")
-    if step_recipe.get("releases"):
-        recipe.set("release", release_for_runs(step_recipe["releases"], runs, step), "profile (runs %s)"
-                   % ",".join(str(r) for r in sorted(runs)))
-
-    for field in ("release", "global_tag", "scram_arch"):
-        recipe.set(field, override.get(field, ""), "recipe_override")
-    if override.get("config"):
-        recipe.set("config", config_from_text(override["config"]), "recipe_override")
-
-    release = recipe.get("release")
-    if not release or not recipe.get("global_tag"):
-        raise ValueError("No %s release/global tag: the record gives no %s step and the reference provenance "
-                         "has none; set them in recipe_override" % (step_type, step_type))
-    if not recipe.get("config"):
-        raise ValueError("No %s config: the record links none; give one in the profile's step_recipes "
-                         "or recipe_override" % step_type)
-
-    # The build the reference was made with: a release can exist for several
-    # compilers, which round floats differently.
-    if not recipe.get("scram_arch"):
-        if entry.get("scram_arch") and entry.get("release") == release:
-            recipe.set("scram_arch", entry["scram_arch"], "reference provenance")
-        else:
-            arch = next((a for series, a in SCRAM_ARCH_BY_RELEASE_SERIES.items() if release.startswith(series)), "")
-            if not arch:
-                raise ValueError("No SCRAM_ARCH known for %s: add its series to SCRAM_ARCH_BY_RELEASE_SERIES "
-                                 "or set scram_arch in recipe_override" % release)
-            recipe.set("scram_arch", arch, "release series table")
-
-    # The config sets the record's global tag (or its own): set the one used.
-    recipe.values["set_global_tag"] = recipe.get("global_tag") != record_gt
-    recipe.values["record_global_tag"] = record_gt
-    return recipe
 
 
 def fetch_lines(step, config, release, global_tag):
@@ -285,40 +311,60 @@ def shell_recipe(recipe):
     ])
 
 
+def recipe_dict(recipe):
+    v = recipe.values
+    return {"step": recipe.step, "release": v["release"], "scram_arch": v["scram_arch"],
+            "global_tag": v["global_tag"], "config": v["config"], "set_global_tag": v["set_global_tag"],
+            "sources": recipe.sources, "notes": recipe.notes}
+
+
+def report(recipe, label):
+    v = recipe.values
+    print("%s: %s (%s), global tag %s, config from %s" % (label, v["release"], v["scram_arch"],
+                                                        v["global_tag"], recipe.sources["config"]))
+    for field in ("release", "scram_arch", "global_tag"):
+        print("  %-10s from %s" % (field, recipe.sources[field]))
+    for note in recipe.notes:
+        print("  NOTE: " + note)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("metadata")
     parser.add_argument("provenance")
     parser.add_argument("out_dir")
     parser.add_argument("steps")
-    parser.add_argument("--step-recipes", default="{}")
     parser.add_argument("--override", default="{}")
-    parser.add_argument("--job-inputs", default="")
+    parser.add_argument("--images", default="{}")
     args = parser.parse_args()
 
     meta = json.load(open(args.metadata))
     meta = meta.get("metadata", meta)
     provenance = json.load(open(args.provenance)) if args.provenance else {}
-    step_recipes = json.loads(args.step_recipes)
     overrides = json.loads(args.override)
-    runs = runs_of(args.job_inputs) if args.job_inputs else set()
+    images = json.loads(args.images)
     os.makedirs(args.out_dir, exist_ok=True)
     for step in args.steps.split(","):
-        recipe = resolve(step, meta, provenance, step_recipes.get(step, {}), overrides.get(step, {}), runs)
-        v = recipe.values
-        out = {"step": step, "release": v["release"], "scram_arch": v["scram_arch"],
-               "global_tag": v["global_tag"], "config": v["config"], "set_global_tag": v["set_global_tag"],
-               "sources": recipe.sources, "notes": recipe.notes}
+        recipe = resolve(step, meta, provenance, overrides.get(step, {}), images.get(step, ""))
+        out = recipe_dict(recipe)
+        passes = []
+        if recipe.earlier:
+            # Same job, so the same image as the step.
+            prompt = resolve_prompt(meta, recipe.earlier, overrides.get("prompt", {}), images.get(step, ""))
+            out["passes"] = [recipe_dict(prompt)]
+            prompt_sh = os.path.join(args.out_dir, step + "_prompt.sh")
+            with open(prompt_sh, "w") as f:
+                f.write(shell_recipe(prompt))
+            passes.append(("prompt", prompt_sh))
+            report(prompt, "%s, prompt reco pass first" % step)
+        passes.append((step, os.path.join(args.out_dir, step + ".sh")))
         with open(os.path.join(args.out_dir, step + ".json"), "w") as f:
             json.dump(out, f, indent=1, sort_keys=True)
         with open(os.path.join(args.out_dir, step + ".sh"), "w") as f:
             f.write(shell_recipe(recipe))
-        print("%s: %s (%s), global tag %s, config from %s" % (step, v["release"], v["scram_arch"],
-                                                            v["global_tag"], recipe.sources["config"]))
-        for field in ("release", "scram_arch", "global_tag"):
-            print("  %-10s from %s" % (field, recipe.sources[field]))
-        for note in recipe.notes:
-            print("  NOTE: " + note)
+        with open(os.path.join(args.out_dir, step + ".passes"), "w") as f:
+            f.write("".join("%s %s\n" % p for p in passes))
+        report(recipe, step)
 
 
 if __name__ == "__main__":

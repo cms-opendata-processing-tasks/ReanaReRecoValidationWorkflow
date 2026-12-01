@@ -10,7 +10,8 @@ if hasattr(workflow, "_latency_wait"):
 
 # 2. The image unpacked on CVMFS (Singularity), not Docker: 0.9.4 can't request
 #    memory, and UL reco (4-5 GB) crashes in Docker's 2 GB.
-STEP_CONTAINER = "/cvmfs/unpacked.cern.ch/" + cfg.cmssw_image + ("" if ":" in cfg.cmssw_image else ":latest")
+STEP_CONTAINER = {step: "/cvmfs/unpacked.cern.ch/" + image + ("" if ":" in image else ":latest")
+                  for step, image in cfg.images.items()}
 STEP_RESOURCES = {
     "compute_backend": "htcondorcern",
     "htcondor_max_runtime": cfg.htcondor_max_runtime,
@@ -69,7 +70,7 @@ rule stage_input:
     params:
         cache="--cache-file results/cache/job_{jobIndex}.txt" if cfg.cache_dir else ""
     container:
-        BASE_CONTAINER
+        step_image(cfg.first_step)
     resources:
         kerberos=True
     shell:

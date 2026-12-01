@@ -1,30 +1,29 @@
-# The cmsRun steps of the profile's chain (e.g. reco -> pat -> nano), one job
-# per input file, run by scripts/run_step.sh from the recipes.
+# The cmsRun steps the record's tier needs (e.g. reco -> pat -> nano), one
+# job per input file, run by scripts/run_step.sh from the recipes.
 
 # Each step's release, arch, global tag and config, with their sources:
-# recipe/<step>.json, and recipe/<step>.sh for the scripts.
-RECIPES = ["recipe/" + step + ".json" for step in cfg.steps] + ["recipe/" + step + ".sh" for step in cfg.steps]
-# A profile release table per run range needs the jobs' runs.
-RECIPE_NEEDS_RUNS = any(r.get("releases") for r in cfg.step_recipes.values())
+# recipe/<step>.json, recipe/<step>.sh for the scripts, and recipe/<step>.passes,
+# the cmsRun passes of the step: usually just the step, but the reco step
+# starts with a prompt reco pass when the reference was made from prompt RECO
+# (resolve_recipe.py finds that in the provenance; it writes recipe/reco_prompt.sh).
+RECIPES = ["recipe/%s.%s" % (step, ext) for step in cfg.steps for ext in ("json", "sh", "passes")]
 
 rule resolve_recipe:
     input:
         metadata="record_metadata.json",
-        provenance=PROVENANCE,
-        job_inputs=JOB_INPUTS if RECIPE_NEEDS_RUNS else []
+        provenance=PROVENANCE
     output:
         RECIPES
     params:
         steps=",".join(cfg.steps),
-        step_recipes=json.dumps(cfg.step_recipes),
         override=json.dumps(cfg.recipe_override),
-        job_inputs="--job-inputs " + JOB_INPUTS if RECIPE_NEEDS_RUNS else ""
+        images=json.dumps(cfg.images)
     container:
         PYTHON_CONTAINER
     shell:
         """
         python3 workflow/scripts/resolve_recipe.py {input.metadata} {input.provenance} recipe {params.steps} \\
-            --step-recipes '{params.step_recipes}' --override '{params.override}' {params.job_inputs}
+            --override '{params.override}' --images '{params.images}'
         """
 
 def step_inputs(step):
@@ -53,13 +52,14 @@ for _step in cfg.steps:
             cleanup_inputs(_step),
             extra_step_inputs(_step),
             CACHE_JOB,
-            "recipe/" + _step + ".sh"
+            "recipe/" + _step + ".sh",
+            "recipe/" + _step + ".passes"
         output:
             temporary("results/" + _step + "_{jobIndex}_confirm.txt")
         params:
             step=_step
         container:
-            STEP_CONTAINER
+            STEP_CONTAINER[_step]
         resources:
             **STEP_RESOURCES
         shell:

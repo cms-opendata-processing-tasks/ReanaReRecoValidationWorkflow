@@ -13,7 +13,7 @@ rule dump_ours:
     params:
         files=" ".join("results/%s_%d.root" % (cfg.final_step, i) for i in cfg.jobs)
     container:
-        BASE_CONTAINER
+        step_image(cfg.final_step)
     shell:
         """
         for f in {params.files}; do echo "$(pwd)/$f"; done > ours_files.txt    # FWLite opens them from its area
@@ -44,7 +44,7 @@ rule dump_reference:
     output:
         "results/reference_matched.root"
     container:
-        BASE_CONTAINER
+        step_image(cfg.final_step)
     shell:
         "bash workflow/scripts/aod_dump.sh {input.recipe} {input.files} {output} {input.events}"
 

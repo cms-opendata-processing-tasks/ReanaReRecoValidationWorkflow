@@ -19,8 +19,10 @@ def load_list(location):
 
 
 class ValidatedRuns:
-    """Validated lumi ranges per run, from the profile's table of lists
-    ([{"first_run", "last_run", "file"}, ...])."""
+    """Validated lumi ranges per run, from a table of lists:
+    [{"file": ...}, ...], the lists the record links (lib/config.py), each
+    optionally limited to runs "first_run" to "last_run". A run's ranges are
+    the union over the lists that cover it."""
 
     def __init__(self, table):
         self.table = table
@@ -28,11 +30,15 @@ class ValidatedRuns:
 
     def ranges(self, run):
         """Validated lumi ranges of a run ([] if the run isn't validated)."""
-        entry = next((e for e in self.table if e["first_run"] <= run <= e["last_run"]), None)
-        if entry is None:
-            raise ValueError("No list of validated runs covers run %d: add one to the profile's validated_runs" % run)
-        location = entry["file"]
-        if location not in self.loaded:
-            print("Loading validated runs from " + location)
-            self.loaded[location] = load_list(location)
-        return self.loaded[location].get(str(run), [])
+        entries = [e for e in self.table if e.get("first_run", 0) <= run <= e.get("last_run", float("inf"))]
+        if not entries:
+            raise ValueError("No list of validated runs covers run %d: the record links none "
+                             "(or pass lumis_to_process)" % run)
+        ranges = []
+        for entry in entries:
+            location = entry["file"]
+            if location not in self.loaded:
+                print("Loading validated runs from " + location)
+                self.loaded[location] = load_list(location)
+            ranges += self.loaded[location].get(str(run), [])
+        return ranges
