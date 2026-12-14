@@ -13,6 +13,7 @@ import record
 
 OPENDATA_API = "https://opendata.cern.ch/api/records/"
 REANA_COMPAT_VERSIONS = ("0.9", "none")
+STEP_BACKENDS = ("htcondorcern", "kubernetes")
 COMPARISON_TIERS = ("nanoaod", "aod")
 # Recipe fields a recipe_override may set, per step ("image" only matters
 # when the Snakefile is parsed: it sets the step's container).
@@ -23,6 +24,13 @@ EXTRA_OVERRIDE_STEPS = ("prompt",)
 # reana-client parses the Snakefile with no parameters to validate it: then
 # there is no record, and this placeholder chain is used.
 PLACEHOLDER_STEPS = ["reco"]
+
+
+def validating():
+    """REANA 0.95 validates server-side, in a sandbox without network that
+    passes reana.yaml's default parameters (not the -p ones): there the record
+    isn't fetched and run-time checks are skipped."""
+    return bool(os.environ.get("REANA_VALIDATION_WORK_DIR"))
 
 
 def fetch_record(recid, attempts=3):
@@ -100,7 +108,7 @@ class Settings(object):
         self.recipe_override = parse_override(config.get("recipe_override", ""))
         # The record decides the steps (its tier), each step's image (its
         # release's build) and the validated runs (the lists it links).
-        if self.record_id:
+        if self.record_id and not validating():
             meta = fetch(self.record_id)
             meta.setdefault("recid", self.record_id)
             self.record_title = meta["title"]
@@ -154,7 +162,7 @@ class Settings(object):
         # after the input and record plus the start of the REANA workspace id.
         # Required in a real run; reana-client's validation parse has no parameters at all.
         self.eos_outdir = text(config, "eos_outdir")
-        if config and not self.eos_outdir.startswith("/eos/"):
+        if config and not validating() and not self.eos_outdir.startswith("/eos/"):
             raise ValueError("eos_outdir must be an EOS directory you can write to, e.g. "
                              "-p eos_outdir=/eos/user/<x>/<you>/validation (got '%s')" % self.eos_outdir)
         input_name = "dasraw" if self.resolve_raw else os.path.splitext(os.path.basename(self.raw_file_list))[0]
@@ -164,11 +172,23 @@ class Settings(object):
 
         self.cache_dir = text(config, "cache_dir")
         self.htcondor_max_runtime = text(config, "htcondor_max_runtime", "workday")
+        # Where the cmsRun steps run, and their memory: HTCondor's request or
+        # the Kubernetes limit (2013 pPb prompt reco peaks at 7.4 GB). And the
+        # Kubernetes memory limit of the comparison jobs ("" = the cluster
+        # default, 3 GiB on reana-qa).
+        self.step_backend = text(config, "step_backend", "htcondorcern")
+        if self.step_backend not in STEP_BACKENDS:
+            raise ValueError("step_backend must be one of %s (got '%s')" % (STEP_BACKENDS, self.step_backend))
+        self.step_memory_gb = int(text(config, "step_memory_gb", "6"))
+        self.comparison_memory = text(config, "comparison_memory")
         # "0.9": the REANA 0.9.4 workarounds (rules/reana094_htcondor.smk).
         compat = config.get("reana_compat", "0.9")
         self.reana_compat = str(compat).strip() if compat else "none"
         if self.reana_compat not in REANA_COMPAT_VERSIONS:
             raise ValueError("reana_compat must be one of %s (got '%s')" % (REANA_COMPAT_VERSIONS, self.reana_compat))
+        if self.step_backend == "kubernetes" and self.reana_compat != "none":
+            raise ValueError("step_backend kubernetes needs reana_compat none: REANA 0.9.4 can't set the "
+                             "memory of Kubernetes jobs")
 
         # Debugging only.
         self.lumis_to_process = text(config, "lumis_to_process")

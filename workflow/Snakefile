@@ -13,8 +13,10 @@ from config import load_settings
 
 cfg = load_settings(config)
 
-OPENDATACLIENT_CONTAINER = "docker://cernopendata/cernopendata-client:latest"
-PYTHON_CONTAINER = "python:3.11-slim"
+# Docker Hub images through CERN's pull-through cache: pulling from Docker Hub
+# directly hits its rate limit on the REANA clusters (429 Too Many Requests).
+OPENDATACLIENT_CONTAINER = "docker://registry.cern.ch/docker.io/cernopendata/cernopendata-client:latest"
+PYTHON_CONTAINER = "registry.cern.ch/docker.io/library/python:3.11-slim"
 # dasgoclient, and ROOT from CMSSW_10_6 for haddnano.
 CC7_CONTAINER = "docker://gitlab-registry.cern.ch/cms-cloud/cmssw-docker/cc7-cms"
 
@@ -28,11 +30,20 @@ PROVENANCE = "reference_provenance.json"
 # Hooks for rules/reana094_htcondor.smk, which overrides them for REANA 0.9.4
 # (reana.cern.ch). The defaults are what REANA 0.95 needs.
 STEP_CONTAINER = {step: step_image(step) for step in cfg.steps}
-STEP_RESOURCES = {
-    "compute_backend": "htcondorcern",
-    "htcondor_max_runtime": cfg.htcondor_max_runtime,
-    "htcondor_request_memory": "6 GB",     # UL reco peaks at 4.7 GB
-}
+# Memory: UL reco peaks at 4.7 GB, 2013 pPb prompt reco at 7.4 GB.
+if cfg.step_backend == "kubernetes":
+    STEP_RESOURCES = {
+        "compute_backend": "kubernetes",
+        "kubernetes_memory_limit": "%dGi" % cfg.step_memory_gb,
+    }
+else:
+    STEP_RESOURCES = {
+        "compute_backend": "htcondorcern",
+        "htcondor_max_runtime": cfg.htcondor_max_runtime,
+        "htcondor_request_memory": "%d GB" % cfg.step_memory_gb,
+    }
+# The comparison jobs (Kubernetes) load a workflow's flattened events at once.
+COMPARISON_RESOURCES = {"kubernetes_memory_limit": cfg.comparison_memory} if cfg.comparison_memory else {}
 RUN_STEP_COMPAT_ARGS = ""
 COMPAT_TARGETS = []
 

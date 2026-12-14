@@ -9,6 +9,7 @@
 # Usage: aod_dump.py <files.txt> <output.root> [events.txt]
 #   files.txt   one input file per line (path or root:// URL)
 #   events.txt  optional "run:event" per line; only these events are kept
+import os
 import sys
 import time
 from array import array
@@ -215,7 +216,11 @@ CENTRALITY_FIELDS = [("EtHFhitSum", lambda o: o.EtHFhitSum()), ("EtHFtowerSum", 
 MAX_OBJECTS = {"Track": 20000, "PFCand": 50000}
 DEFAULT_MAX = 2000
 
-out = ROOT.TFile(output_root, "RECREATE")
+# Written under a temporary name and renamed when complete: if REANA loses
+# track of the job (reana-qa's 400 on job status), Snakemake deletes the
+# output while this keeps writing, and a file open since the start would be lost.
+partial_root = output_root + ".part"
+out = ROOT.TFile(partial_root, "RECREATE")
 tree = ROOT.TTree("Events", "Events")
 
 ev_run = array("I", [0])
@@ -442,6 +447,7 @@ for event in events:
 
 out.Write()
 out.Close()
+os.rename(partial_root, output_root)
 mark("output written: %d events" % n_written)
 print("Read %d events, wrote %d to %s" % (n_seen, n_written, output_root))
 if wanted is not None and n_written < len(wanted):

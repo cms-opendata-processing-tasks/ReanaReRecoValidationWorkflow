@@ -11,6 +11,8 @@ rule merge_nano:
         eos_output=cfg.eos_path + "/results/nano_merged.root"
     container:
         CC7_CONTAINER
+    resources:
+        **COMPARISON_RESOURCES
     shell:
         """
         set -e
@@ -37,6 +39,8 @@ rule histogram_results:
         eos_results=cfg.eos_path + "/results"
     container:
         PYTHON_CONTAINER
+    resources:
+        **COMPARISON_RESOURCES
     shell:
         """
         set -e

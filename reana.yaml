@@ -24,6 +24,12 @@ inputs:
     # Optional: an EOS directory caching step outputs between runs (empty: off).
     cache_dir: ""
     htcondor_max_runtime: "longlunch"
+    # Where cmsRun steps run (htcondorcern, or kubernetes with reana_compat "none")
+    # and their memory in GB (HTCondor request or Kubernetes limit).
+    step_backend: "htcondorcern"
+    step_memory_gb: 6
+    # Kubernetes memory limit of the comparison jobs, e.g. "8Gi" for whole files ("": cluster default).
+    comparison_memory: ""
     # "0.9": REANA 0.9.4 workarounds (reana.cern.ch); "none" for REANA 0.95.
     reana_compat: "0.9"
     # Debugging: lumi ranges for every job instead of the validated ones, and

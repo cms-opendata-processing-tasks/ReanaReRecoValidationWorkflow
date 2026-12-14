@@ -14,6 +14,8 @@ rule dump_ours:
         files=" ".join("results/%s_%d.root" % (cfg.final_step, i) for i in cfg.jobs)
     container:
         step_image(cfg.final_step)
+    resources:
+        **COMPARISON_RESOURCES
     shell:
         """
         for f in {params.files}; do echo "$(pwd)/$f"; done > ours_files.txt    # FWLite opens them from its area
@@ -29,6 +31,8 @@ rule select_reference_aod:
         events="results/reference_events.txt"
     container:
         PYTHON_CONTAINER
+    resources:
+        **COMPARISON_RESOURCES
     shell:
         """
         set -e
@@ -45,6 +49,8 @@ rule dump_reference:
         "results/reference_matched.root"
     container:
         step_image(cfg.final_step)
+    resources:
+        **COMPARISON_RESOURCES
     shell:
         "bash workflow/scripts/aod_dump.sh {input.recipe} {input.files} {output} {input.events}"
 
@@ -60,6 +66,8 @@ rule compare_aod:
         eos_results=cfg.eos_path + "/results"
     container:
         PYTHON_CONTAINER
+    resources:
+        **COMPARISON_RESOURCES
     shell:
         """
         set -e
