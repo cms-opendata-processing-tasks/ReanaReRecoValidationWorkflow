@@ -20,6 +20,9 @@ PYTHON_CONTAINER = "registry.cern.ch/docker.io/library/python:3.11-slim"
 # dasgoclient, and ROOT from CMSSW_10_6 for haddnano.
 CC7_CONTAINER = "docker://gitlab-registry.cern.ch/cms-cloud/cmssw-docker/cc7-cms"
 
+# Exported to the first step and its staging, which add it as eventsToProcess.
+EVENTS_ENV = ("RUNSTEP_EVENTS_TO_PROCESS=%s " % cfg.events_to_process) if cfg.events_to_process else ""
+
 def step_image(step):
     """The CMSSW image a step runs in (lib/config.py: its build's OS)."""
     return "docker://" + cfg.images[step]
@@ -46,6 +49,9 @@ else:
 COMPARISON_RESOURCES = {"kubernetes_memory_limit": cfg.comparison_memory} if cfg.comparison_memory else {}
 RUN_STEP_COMPAT_ARGS = ""
 COMPAT_TARGETS = []
+STAGE_WAIT = []        # extra inputs of rules/stage_input.smk's staging
+STAGE_TARGETS = []
+STORE_TARGETS = []
 
 def first_step_input():
     """run_step.sh arguments overriding where the first step reads from."""
@@ -61,6 +67,8 @@ def step_done(step):
 
 if cfg.reana_compat == "0.9":
     include: "rules/reana094_htcondor.smk"
+if cfg.stage_inputs:
+    include: "rules/stage_input.smk"
 
 include: "rules/inputs.smk"
 include: "rules/cache.smk"
@@ -70,6 +78,8 @@ if cfg.comparison_tier == "nanoaod":
 else:
     include: "rules/compare_aod.smk"
 include: "rules/metrics.smk"
+if cfg.store_outputs:
+    include: "rules/store.smk"
 
 
 rule all:
@@ -80,4 +90,6 @@ rule all:
         "results/metrics/metrics.csv",
         STEP_CLEANUPS,
         CACHE_TARGETS,
-        COMPAT_TARGETS
+        COMPAT_TARGETS,
+        STAGE_TARGETS,
+        STORE_TARGETS

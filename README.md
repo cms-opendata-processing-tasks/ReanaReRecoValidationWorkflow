@@ -13,11 +13,8 @@ branch by branch. Given only a record id, the workflow finds:
   the record and the reference files' own provenance.
 
 The validation of the reprocessing workflow is based on reprocessing RAW events and comparing them to the published files of the same processing. The reprocessed events should be an exact match to the published reference when using the correct software versions configurations.
-The events are compared by flattening the root files and comparing selected branches with np.equals. If the match is not identical, last stored bits are excluded and compared again, with differences larger being classified as fails.
 
-The events are paired by run and event, after which files are either compared based on all shared branches (AOD/RECO) or flattened into NanoAOD-style formats where selected branches are compared. The comparison itself is done with np.equal and the reprocessing is reported as IDENTICAL (bit-for-bit equal), PRECISION (last bit of value can differ) or DIFFERENT (anyhthing larger / different amount of objects).
-
-Note that only event-level content is compared. Lumi/run-level products and AOD/RECO collections outside the flattened set are outside the comparison.
+The events are paired by run and event, after which files are either compared based on all shared branches (AOD/RECO) or flattened into NanoAOD-style formats where selected branches are compared. The comparison itself is done with np.equal and the reprocessing is reported as IDENTICAL (bit-for-bit equal), PRECISION (last bit of value can differ) or DIFFERENT (anyhthing larger / different amount of objects). Note that only event-level content is compared. Lumi/run-level products and AOD/RECO collections outside the flattened set are outside the comparison.
 
 
 

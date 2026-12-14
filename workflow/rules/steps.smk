@@ -63,7 +63,8 @@ for _step in cfg.steps:
         resources:
             **STEP_RESOURCES
         shell:
-            "bash workflow/scripts/run_step.sh --step {params.step} --job {wildcards.jobIndex}"
+            (EVENTS_ENV if _step == cfg.first_step else "")
+            + "bash workflow/scripts/run_step.sh --step {params.step} --job {wildcards.jobIndex}"
             " --events " + str(cfg.events_per_job) + " " + input_args(_step)
             + (" --cache-file results/cache/job_{wildcards.jobIndex}.txt" if cfg.cache_dir else "")
             + " " + RUN_STEP_COMPAT_ARGS

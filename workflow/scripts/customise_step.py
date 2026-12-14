@@ -15,15 +15,20 @@ if _os.environ.get("RUNSTEP_THREADS") and hasattr(getattr(process, "options", No
 if _os.environ.get("RUNSTEP_LUMIS"):
     process.source.lumisToProcess = cms.untracked.VLuminosityBlockRange(*_os.environ["RUNSTEP_LUMIS"].split(","))
 
+# events_to_process (debugging): only these "run:event" events or ranges.
+if _os.environ.get("RUNSTEP_EVENTS_TO_PROCESS"):
+    process.source.eventsToProcess = cms.untracked.VEventRange(*_os.environ["RUNSTEP_EVENTS_TO_PROCESS"].split(","))
+
 if hasattr(process, "RandomNumberGeneratorService"):
     for _param in process.RandomNumberGeneratorService.parameterNames_():
         _module = getattr(process.RandomNumberGeneratorService, _param)
         if hasattr(_module, "initialSeed"):
             _module.initialSeed = cms.untracked.uint32(12345 + int(_os.environ["RUNSTEP_JOB"]))
 
-# CMSSW_3_x / 4_2 / 4_4: lumiProducer reads a luminosity DB schema that no
-# longer exists; it only fills lumi-level products that aren't compared.
-if _os.environ.get("CMSSW_VERSION", "").startswith(("CMSSW_3_", "CMSSW_4_2_", "CMSSW_4_4_")) \
+# CMSSW_3_x / 4_2 / 4_4 / 5_3: lumiProducer reads a luminosity DB schema that
+# no longer exists; it only fills lumi-level products that aren't compared.
+# (5_3: Tier-0 prompt reco configs, RunPromptReco.py --scenario pp, have it.)
+if _os.environ.get("CMSSW_VERSION", "").startswith(("CMSSW_3_", "CMSSW_4_2_", "CMSSW_4_4_", "CMSSW_5_3_")) \
         and hasattr(process, "lumiProducer"):
     # Sequences first, so paths only hold direct references; itervalues():
     # values() of 4_2's SortedKeysDict is broken.

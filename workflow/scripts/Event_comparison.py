@@ -1,3 +1,4 @@
+import os
 import sys
 
 import awkward as ak
@@ -21,6 +22,12 @@ from scipy.stats import wilcoxon
 #                can flip that last stored bit)
 #   DIFFERENT  - anything else, incl. differing object multiplicities
 #
+# A collection that is empty in every matched reference event but filled in
+# ours is NOT_IN_REFERENCE: the reference tier doesn't store it (our RECO
+# output compared with an AOD reference: e.g. ZDC rechits), so it can't be
+# compared; listed, not a failure. A reconstruction fault can't empty a
+# collection in every event of the reference.
+#
 # A reference-only boolean branch that is False in every matched event is
 # ZERO_FILLED_IN_REFERENCE (a trigger path of another run's menu, filled in
 # by haddnano when the official files were merged), not a failure.
@@ -34,6 +41,9 @@ summary_file = sys.argv[4]
 
 ID_BRANCHES = ["run", "luminosityBlock", "event"]
 MIN_VALUES_FOR_WILCOXON = 10
+# The matched events where any branch differs, with the branches, are written
+# next to the summary, so a failure can be traced to its events (and job).
+differing_events_file = os.path.join(os.path.dirname(os.path.abspath(summary_file)), "differing_events.csv")
 
 
 def load(path):
@@ -57,6 +67,26 @@ def stored_mantissa_bits(*values):
             lowest_set_bit = m & (~m + np.uint32(1))
             bits = max(bits, int(23 - np.log2(lowest_set_bit).astype(int).min()))
     return bits if bits else 23
+
+
+def event_differs(a, b):
+    """Per matched event: True where the branch's values (or, for a
+    collection, its object count) differ. NaN equals NaN."""
+    if a.ndim > 1:
+        same_len = ak.num(a) == ak.num(b)
+        a_s = a[same_len]
+        b_s = b[same_len]
+        eq = a_s == b_s
+        if np.issubdtype(np.asarray(ak.flatten(a_s)).dtype, np.floating):
+            eq = eq | (np.isnan(a_s) & np.isnan(b_s))
+        differs = np.ones(len(a), dtype=bool)
+        differs[ak.to_numpy(same_len)] = ak.to_numpy(~ak.all(eq, axis=1))
+        return differs
+    a_n, b_n = ak.to_numpy(a), ak.to_numpy(b)
+    eq = a_n == b_n
+    if np.issubdtype(a_n.dtype, np.floating):
+        eq |= np.isnan(a_n) & np.isnan(b_n)
+    return ~eq
 
 
 def compare_values(a, b):
@@ -117,8 +147,22 @@ our_branches = set(ours.fields)
 ref_branches = set(ref.fields)
 common = sorted(our_branches & ref_branches)
 
-rows = []
+# Collections not stored in the reference: its count is 0 in every matched
+# event, ours isn't. Their branches are reported, not compared.
+not_in_reference = set()
 for branch in common:
+    if branch.startswith("n") and ours_m[branch].ndim == 1:
+        coll = branch[1:]
+        ref_counts, our_counts = ak.to_numpy(ref_m[branch]), ak.to_numpy(ours_m[branch])
+        if len(ref_counts) and not ref_counts.any() and our_counts.any():
+            not_in_reference |= set(b for b in common if b == branch or b.startswith(coll + "_"))
+
+rows = []
+differing = {}   # matched-event index -> branches that differ there
+for branch in common:
+    if branch in not_in_reference:
+        rows.append({"branch": branch, "status": "NOT_IN_REFERENCE", "n_events": len(ours_m[branch])})
+        continue
     a = ours_m[branch]
     b = ref_m[branch]
     if a.ndim > 1:
@@ -142,6 +186,10 @@ for branch in common:
     else:
         status = "DIFFERENT"
 
+    if status != "IDENTICAL" and branch not in ID_BRANCHES:
+        for i in np.nonzero(event_differs(a, b))[0]:
+            differing.setdefault(int(i), []).append(branch)
+
     row = {"branch": branch, "type": str(a_vals.dtype) + ("[]" if a.ndim > 1 else ""),
            "status": status, "n_events": len(a), "n_events_multiplicity_mismatch": n_multiplicity_mismatch}
     row.update(stats)
@@ -159,7 +207,7 @@ for branch in sorted(our_branches - ref_branches):
     rows.append({"branch": branch, "status": "MISSING_IN_REFERENCE"})
 
 order = {"DIFFERENT": 0, "MISSING_IN_OURS": 1, "MISSING_IN_REFERENCE": 2, "PRECISION": 3, "IDENTICAL": 4,
-         "ZERO_FILLED_IN_REFERENCE": 5}
+         "ZERO_FILLED_IN_REFERENCE": 5, "NOT_IN_REFERENCE": 6}
 df = pd.DataFrame(rows)
 df = df.sort_values(by=["status", "n_differing"], key=lambda col: col.map(order) if col.name == "status" else -col.fillna(0))
 df.to_csv(branch_report, float_format="%.6g", index=False)
@@ -187,6 +235,21 @@ if len(i_ours) and counts.get("DIFFERENT", 0) == 0 and counts.get("MISSING_IN_OU
 else:
     verdict = "FAIL: see DIFFERENT / MISSING branches below"
 summary += ["", verdict]
+if not_in_reference:
+    collections = sorted(set(b[1:] for b in not_in_reference if b.startswith("n") and not "_" in b))
+    summary.append("Not stored in the reference, so not compared: %s" % ", ".join(collections))
+
+ids = {name: ak.to_numpy(ours_m[name]) for name in ID_BRANCHES}
+with open(differing_events_file, "w") as out:
+    out.write("run,luminosityBlock,event,branches\n")
+    for i in sorted(differing, key=lambda i: (ids["run"][i], ids["luminosityBlock"][i], ids["event"][i])):
+        out.write("%d,%d,%d,%s\n" % (ids["run"][i], ids["luminosityBlock"][i], ids["event"][i],
+                                      " ".join(differing[i])))
+if differing:
+    summary += ["", "%d matched events differ (all in %s):" % (len(differing), os.path.basename(differing_events_file))]
+    for i in sorted(differing)[:20]:
+        summary.append("  run %d lumi %d event %d: %s" % (ids["run"][i], ids["luminosityBlock"][i], ids["event"][i],
+                                                          " ".join(differing[i])))
 
 different = df[df["status"] == "DIFFERENT"]
 # A collection whose object count differs makes every one of its branches

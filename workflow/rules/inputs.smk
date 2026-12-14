@@ -53,20 +53,33 @@ rule plan_inputs:
         python3 workflow/scripts/plan_inputs.py {input.candidates} {output} \\
             --num-files {cfg.num_files} --mgm "{cfg.eos_mgm_url}" \\
             --validated-runs-table '{params.validated_runs_table}' \\
-            --lumis "{cfg.lumis_to_process}"
+            --lumis "{cfg.lumis_to_process}" --jobs-per-file {cfg.jobs_per_file}
         """
 
-# All files of the reference record; which hold our events is only known
-# once our output exists.
-rule fetch_reference_urls:
-    input:
-        "record_metadata.json"
-    output:
-        temporary("reference_urls.txt")
-    container:
-        OPENDATACLIENT_CONTAINER
-    shell:
-        "cernopendata-client get-file-locations --recid {cfg.record_id} --protocol xrootd > {output}"
+# All files of the reference record (or of reference_file_list); which hold
+# our events is only known once our output exists.
+if cfg.reference_urls:
+    rule fetch_reference_urls:
+        input:
+            "record_metadata.json"
+        output:
+            temporary("reference_urls.txt")
+        params:
+            urls=" ".join(cfg.reference_urls)
+        container:
+            PYTHON_CONTAINER
+        shell:
+            "printf '%s\\n' {params.urls} > {output}"
+else:
+    rule fetch_reference_urls:
+        input:
+            "record_metadata.json"
+        output:
+            temporary("reference_urls.txt")
+        container:
+            OPENDATACLIENT_CONTAINER
+        shell:
+            "cernopendata-client get-file-locations --recid {cfg.record_id} --protocol xrootd > {output}"
 
 # What the official reference was really made with, read from its files
 # (and, where those disagree on a release, from the files holding the jobs' lumis).

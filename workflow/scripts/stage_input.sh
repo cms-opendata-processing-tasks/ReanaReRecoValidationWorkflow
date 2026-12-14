@@ -5,9 +5,11 @@
 #
 #   stage_input.sh --job 1 --step reco --plan job_inputs.txt --mgm root://eoscms.cern.ch \
 #       --events 500 --output inputs/job_1.root [--cache-file results/cache/job_1.txt]
+#       [--input-file inputs/full_1.root]   read this workspace copy instead of the plan's file
 set -e
 
 CACHE_FILE=""
+INPUT_FILE=""
 while [ $# -gt 0 ]; do
     case $1 in
         --job) JOB=$2 ;;
@@ -17,6 +19,7 @@ while [ $# -gt 0 ]; do
         --events) EVENTS=$2 ;;
         --output) OUTPUT=$2 ;;
         --cache-file) CACHE_FILE=$2 ;;
+        --input-file) INPUT_FILE=$2 ;;
         *) echo "Unknown argument $1" >&2; exit 2 ;;
     esac
     shift 2
@@ -35,12 +38,20 @@ LINE=$(sed -n "${JOB}p" "$PLAN")
 INPUT_PATH=$(echo "$LINE" | cut -f1)
 LUMIS=$(echo "$LINE" | cut -s -f2)
 if [ -z "$LUMIS" ]; then
-    echo "Staging the whole file $MGM/$INPUT_PATH (no lumi ranges)"
-    xrdcp -f "$MGM/$INPUT_PATH" "$OUTPUT"
+    if [ -n "$INPUT_FILE" ]; then
+        echo "Staging the whole file (no lumi ranges): $INPUT_FILE, a copy of $INPUT_PATH"
+        cp "$INPUT_FILE" "$OUTPUT"    # the copy may serve the file's other jobs too
+    else
+        echo "Staging the whole file $MGM/$INPUT_PATH (no lumi ranges)"
+        xrdcp -f "$MGM/$INPUT_PATH" "$OUTPUT"
+    fi
     ls -l "$OUTPUT"
     exit 0
 fi
-if [ -f "$INPUT_PATH" ]; then SOURCE=file:$INPUT_PATH; else SOURCE=$MGM/$INPUT_PATH; fi
+if [ -n "$INPUT_FILE" ]; then
+    SOURCE=file:$WORKDIR/$INPUT_FILE
+    echo "Reading the workspace copy of $INPUT_PATH"
+elif [ -f "$INPUT_PATH" ]; then SOURCE=file:$INPUT_PATH; else SOURCE=$MGM/$INPUT_PATH; fi
 echo "Staging lumis $LUMIS of $SOURCE"
 
 AREA=$(mktemp -d)
@@ -56,6 +67,8 @@ process.source = cms.Source("PoolSource",
     fileNames = cms.untracked.vstring("$SOURCE"),
     lumisToProcess = cms.untracked.VLuminosityBlockRange(*"$LUMIS".split(",")))
 process.maxEvents = cms.untracked.PSet(input = cms.untracked.int32($EVENTS))
+if "${RUNSTEP_EVENTS_TO_PROCESS:-}":
+    process.source.eventsToProcess = cms.untracked.VEventRange(*"${RUNSTEP_EVENTS_TO_PROCESS:-}".split(","))
 process.out = cms.OutputModule("PoolOutputModule", fileName = cms.untracked.string("file:$WORKDIR/$OUTPUT"))
 process.end = cms.EndPath(process.out)
 CFG

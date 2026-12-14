@@ -5,6 +5,7 @@ inputs:
   - workflow/rules
   - workflow/scripts
   - workflow/raw_files
+  - workflow/reference_files
   - workflow/configs
   files:
   - workflow/Snakefile
@@ -15,12 +16,19 @@ inputs:
     record_id: 30520
     # Empty: the record's RAW parent in DAS, its files on CMS EOS disk (needs the grid proxy secret).
     raw_file_list: ""
+    # Empty: the record's own files. Else a list under workflow/reference_files/
+    # (e.g. staged prompt AOD when the record's files are gone).
+    reference_file_list: ""
     num_files: 1
+    # Jobs per input file: its validated lumi sections split into this many jobs.
+    jobs_per_file: 1
     eventsPerJob: 500
     # Required: an EOS directory you can write to; each run writes to its own
     # subfolder (results_name). Pass it with -p eos_outdir=/eos/user/<x>/<you>/...
     eos_outdir: ""
     results_name: ""
+    # true: also copy the reprocessed files to <eos_outdir>/<results_name>/<final step>/.
+    store_outputs: false
     # Optional: an EOS directory caching step outputs between runs (empty: off).
     cache_dir: ""
     htcondor_max_runtime: "longlunch"
@@ -35,6 +43,7 @@ inputs:
     # Debugging: lumi ranges for every job instead of the validated ones, and
     # recipe fields per step, e.g. '{"reco": {"global_tag": "X"}}'.
     lumis_to_process: ""
+    events_to_process: ""
     recipe_override: ""
 workflow:
   file: workflow/Snakefile

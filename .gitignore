@@ -17,3 +17,5 @@ __pycache__
 configs/
 tests/
 docs/
+workflow/raw_files/
+workflow/reference_files/

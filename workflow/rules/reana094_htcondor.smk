@@ -50,49 +50,9 @@ rule check_step:
         """
 
 # 4. HTCondor jobs get no Kerberos ticket, so they can't read CMS EOS: a
-#    Kubernetes job copies each job's events into the workspace first.
-STAGED_INPUT = "inputs/job_{jobIndex}.root"
-
-def first_step_input():
-    return "--input file:" + STAGED_INPUT.replace("{jobIndex}", "{wildcards.jobIndex}")
-
-def extra_step_inputs(step):
-    return [STAGED_INPUT] if step == cfg.first_step else []
-
-rule stage_input:
-    input:
-        JOB_INPUTS,
-        "results/chain/ready_{jobIndex}.txt",
-        "recipe/" + cfg.first_step + ".sh",
-        ["results/cache/job_{jobIndex}.txt"] if cfg.cache_dir else []
-    output:
-        STAGED_INPUT
-    params:
-        cache="--cache-file results/cache/job_{jobIndex}.txt" if cfg.cache_dir else ""
-    container:
-        step_image(cfg.first_step)
-    resources:
-        kerberos=True
-    shell:
-        """
-        bash workflow/scripts/stage_input.sh --job {wildcards.jobIndex} --step {cfg.first_step} --plan {JOB_INPUTS} \\
-            --mgm {cfg.eos_mgm_url} --events {cfg.events_per_job} --output {output} {params.cache}
-        """
-
-rule unstage_input:
-    input:
-        "results/" + cfg.first_step + "_{jobIndex}_confirm.txt",
-        STAGED_INPUT
-    output:
-        "results/staged/unstaged_{jobIndex}.txt"
-    container:
-        PYTHON_CONTAINER
-    shell:
-        """
-        rm -f inputs/job_{wildcards.jobIndex}.root
-        mkdir -p results/staged
-        echo "removed the staged input of job {wildcards.jobIndex}" > {output}
-        """
+#    Kubernetes job copies each job's events into the workspace first
+#    (rules/stage_input.smk, included for cfg.stage_inputs), after the job chain.
+STAGE_WAIT = ["results/chain/ready_{jobIndex}.txt"]
 
 # 5. One job chain at a time: REANA 0.9.4 writes each HTCondor job's command
 #    into one shared workspace file, and a finishing job's returned copy of it
@@ -111,4 +71,3 @@ for _job in cfg.jobs:
         shell:
             "mkdir -p results/chain && touch {output}"
 
-COMPAT_TARGETS = [expand("results/staged/unstaged_{jobIndex}.txt", jobIndex=cfg.jobs)]

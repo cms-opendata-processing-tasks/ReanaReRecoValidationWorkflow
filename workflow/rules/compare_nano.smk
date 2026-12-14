@@ -50,6 +50,7 @@ rule histogram_results:
         python3 workflow/scripts/Plotting.py {input.merged_nano} {output.reference} {output.branch_report} {output.plots}
         mkdir -p {params.eos_results}/plots
         cp {output.reference} {output.branch_report} {output.summary} {params.eos_results}/
+        if [ -f results/differing_events.csv ]; then cp results/differing_events.csv {params.eos_results}/; fi
         cp -r {output.plots}/. {params.eos_results}/plots/
         """
 

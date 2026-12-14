@@ -76,6 +76,7 @@ rule compare_aod:
         python3 workflow/scripts/Plotting.py {input.ours} {input.reference} {output.branch_report} {output.plots}
         mkdir -p {params.eos_results}/plots
         cp {input.ours} {input.reference} {output.branch_report} {output.summary} {params.eos_results}/
+        if [ -f results/differing_events.csv ]; then cp results/differing_events.csv {params.eos_results}/; fi
         cp -r {output.plots}/. {params.eos_results}/plots/
         """
 

@@ -5,7 +5,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 # Usage: plan_inputs.py <candidates.txt> <job_inputs.txt> --num-files N --mgm URL
-#            [--validated-runs-table JSON] [--lumis RANGES]
+#            [--validated-runs-table JSON] [--lumis RANGES] [--jobs-per-file K]
 #
 # Decides what each job of the first step processes. Writes one line per job:
 #   <input path>[<TAB><run:lumi-run:lumi,...>]
@@ -17,6 +17,11 @@ from concurrent.futures import ThreadPoolExecutor
 # skipped, and each job is restricted to the validated lumis of its file.
 # --lumis (the lumis_to_process parameter) instead applies the given ranges
 # to every job as they are, without any reading or validation.
+#
+# --jobs-per-file K splits each file's validated lumi sections into K jobs of
+# consecutive lumis, as equal in count as possible (a 2013 pPb RAW file holds
+# 2 lumi sections of ~6000 events each, ~6 h of reco). A file's K jobs are
+# consecutive lines, so job j reads file (j-1)//K + 1.
 parser = argparse.ArgumentParser()
 parser.add_argument("candidates")
 parser.add_argument("job_inputs")
@@ -24,7 +29,10 @@ parser.add_argument("--num-files", type=int, required=True)
 parser.add_argument("--mgm", required=True)
 parser.add_argument("--validated-runs-table", default="[]")
 parser.add_argument("--lumis", default="")
+parser.add_argument("--jobs-per-file", type=int, default=1)
 args = parser.parse_args()
+if args.jobs_per_file < 1:
+    raise ValueError("jobs_per_file must be at least 1 (got %d)" % args.jobs_per_file)
 
 candidates = [line.strip() for line in open(args.candidates) if line.strip()]
 if args.num_files > len(candidates):
@@ -40,6 +48,9 @@ def write_jobs(lines):
 
 
 if args.lumis.strip():
+    if args.jobs_per_file != 1:
+        raise ValueError("lumis_to_process gives every job the same ranges: it can't be split (jobs_per_file %d)"
+                         % args.jobs_per_file)
     print("Using the given lumi ranges for every job: " + args.lumis.strip())
     write_jobs([path + "\t" + args.lumis.strip() for path in candidates[:args.num_files]])
     raise SystemExit(0)
@@ -83,6 +94,17 @@ def file_lumis(path):
             time.sleep(10 * attempt)
 
 
+def split(lumis, k):
+    """lumis (sorted) in k groups of consecutive lumis, sizes differing by at most one."""
+    size, extra = divmod(len(lumis), k)
+    groups, start = [], 0
+    for i in range(k):
+        end = start + size + (1 if i < extra else 0)
+        groups.append(lumis[start:end])
+        start = end
+    return groups
+
+
 def to_ranges(lumis):
     """[(run, lumi), ...] sorted -> "run:a-run:b,..." over consecutive lumis."""
     ranges = []
@@ -97,6 +119,7 @@ def to_ranges(lumis):
 # Files are scanned in order, a batch at a time, until enough of them have
 # validated lumis; with a large RAW record most files are never opened.
 jobs = []
+files = 0
 skipped = []
 batch_size = max(16, args.num_files)
 for start in range(0, len(candidates), batch_size):
@@ -107,18 +130,22 @@ for start in range(0, len(candidates), batch_size):
         good = [(r, l) for r, l in lumis if any(a <= l <= b for a, b in validated_ranges(r))]
         if good:
             print("%s: %d of %d lumi sections validated" % (path, len(good), len(lumis)))
-            jobs.append(path + "\t" + to_ranges(good))
+            if len(good) < args.jobs_per_file:
+                raise ValueError("%s has %d validated lumi sections, fewer than jobs_per_file (%d)"
+                                 % (path, len(good), args.jobs_per_file))
+            files += 1
+            jobs += [path + "\t" + to_ranges(group) for group in split(good, args.jobs_per_file)]
         else:
             print("%s: skipped, none of its %d lumi sections (%s) are validated"
                   % (path, len(lumis), to_ranges(lumis)))
             skipped.append(path)
-        if len(jobs) == args.num_files:
+        if files == args.num_files:
             break
-    if len(jobs) == args.num_files:
+    if files == args.num_files:
         break
 
-if len(jobs) < args.num_files:
+if files < args.num_files:
     raise ValueError("Only %d of the %d candidate files have validated lumi sections, %d requested"
-                     % (len(jobs), len(candidates), args.num_files))
-print("Planned %d jobs (%d files skipped):" % (len(jobs), len(skipped)))
+                     % (files, len(candidates), args.num_files))
+print("Planned %d jobs from %d files (%d files skipped):" % (len(jobs), files, len(skipped)))
 write_jobs(jobs)

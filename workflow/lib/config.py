@@ -14,6 +14,10 @@ import record
 OPENDATA_API = "https://opendata.cern.ch/api/records/"
 REANA_COMPAT_VERSIONS = ("0.9", "none")
 STEP_BACKENDS = ("htcondorcern", "kubernetes")
+# Images of releases whose XRootD client can't read today's EOS (CMSSW_5_3_8's
+# segfaults logging in to eospublic): their first step's input is copied into
+# the workspace with a current client and staged (rules/stage_input.smk).
+OLD_XROOTD_OS = ("slc5", "slc6")
 COMPARISON_TIERS = ("nanoaod", "aod")
 # Recipe fields a recipe_override may set, per step ("image" only matters
 # when the Snakefile is parsed: it sets the step's container).
@@ -136,8 +140,13 @@ class Settings(object):
                              % (sorted(unknown), self.steps))
 
         self.num_files = int(text(config, "num_files", "1"))
+        # Jobs per input file: its validated lumi sections split into this many
+        # jobs (plan_inputs.py); job j reads file (j-1)//jobs_per_file + 1.
+        self.jobs_per_file = int(text(config, "jobs_per_file", "1"))
+        if self.jobs_per_file < 1:
+            raise ValueError("jobs_per_file must be at least 1 (got %d)" % self.jobs_per_file)
         self.events_per_job = int(text(config, "eventsPerJob", "1"))
-        self.jobs = list(range(1, self.num_files + 1))
+        self.jobs = list(range(1, self.num_files * self.jobs_per_file + 1))
 
         # RAW input: a curated list under workflow/raw_files/, or else the
         # record's RAW parent dataset in DAS (resolve_raw, at run time).
@@ -158,6 +167,18 @@ class Settings(object):
                 raise ValueError("%s mixes EOS instances %s" % (self.input_files_path, sorted(mgms)))
             self.eos_mgm_url = mgms.pop()
 
+        # Reference: the record's files, or a curated list under
+        # workflow/reference_files/ (when the record's own files are gone).
+        self.reference_file_list = text(config, "reference_file_list")
+        self.reference_urls = []
+        if self.reference_file_list:
+            path = os.path.join(workflow_dir, "reference_files", self.reference_file_list)
+            with open(path) as f:
+                files = [line.strip() for line in f if line.strip()]
+            if not files:
+                raise ValueError("%s lists no files" % path)
+            self.reference_urls = [p if p.startswith("root://") else mgm_for(p) + "/" + p for p in files]
+
         # Results go to their own subfolder of eos_outdir, by default named
         # after the input and record plus the start of the REANA workspace id.
         # Required in a real run; reana-client's validation parse has no parameters at all.
@@ -169,6 +190,8 @@ class Settings(object):
         self.results_name = text(config, "results_name") or "%s_rec%s_%s" % (
             input_name, self.record_id or "0", os.path.basename(os.path.abspath(workspace))[:8])
         self.eos_path = os.path.join(self.eos_outdir, self.results_name)
+        # Also keep the reprocessed files: copied to <eos_path>/<final step>/.
+        self.store_outputs = text(config, "store_outputs", "false").lower() in ("1", "true", "yes")
 
         self.cache_dir = text(config, "cache_dir")
         self.htcondor_max_runtime = text(config, "htcondor_max_runtime", "workday")
@@ -186,12 +209,24 @@ class Settings(object):
         self.reana_compat = str(compat).strip() if compat else "none"
         if self.reana_compat not in REANA_COMPAT_VERSIONS:
             raise ValueError("reana_compat must be one of %s (got '%s')" % (REANA_COMPAT_VERSIONS, self.reana_compat))
+        # Each job's first-step events are staged into the workspace: always
+        # with the 0.9 workarounds; on 0.95 when the first step's release has an
+        # old XRootD client, from a copy made with a current one.
         if self.step_backend == "kubernetes" and self.reana_compat != "none":
             raise ValueError("step_backend kubernetes needs reana_compat none: REANA 0.9.4 can't set the "
                              "memory of Kubernetes jobs")
+        # The old clients fail on HTCondor nodes only (CMSSW_5_3_8 reads
+        # eospublic fine on Kubernetes), so Kubernetes steps read directly.
+        first_os = self.images[self.first_step].rsplit("/", 1)[-1].split("-", 1)[0]
+        self.copy_input = (self.reana_compat == "none" and self.step_backend == "htcondorcern"
+                           and first_os in OLD_XROOTD_OS)
+        self.stage_inputs = self.reana_compat == "0.9" or self.copy_input
 
         # Debugging only.
         self.lumis_to_process = text(config, "lumis_to_process")
+        # "run:event,..." (or run:event-run:event ranges): only these events
+        # of each job's input are processed (first step and staging).
+        self.events_to_process = text(config, "events_to_process").replace(" ", "")
 
     def step_before(self, step):
         """The step whose output this step reads ("" for the first)."""

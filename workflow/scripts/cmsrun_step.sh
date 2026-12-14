@@ -58,7 +58,17 @@ mkdir -p "$WORKDIR/cfg_files" "$WORKDIR/$OUT_DIR/metrics"
 cp "$CONFIG_FILE" "$WORKDIR/cfg_files/${STEP}_config_${JOB}.py"
 
 STATUS=0
+CMSRUN_START=$(date +%s)
 cmsRun "$CONFIG_FILE" > cmsRun.log 2>&1 || STATUS=$?
+# Timing of the event loop, apart from setup and conditions loading: cmsRun's
+# start and end, and when it began its first and last records.
+{
+    echo "cmsrun_start $CMSRUN_START"
+    echo "cmsrun_end $(date +%s)"
+    echo "records $(grep -c "Begin processing the" cmsRun.log)"
+    echo "first_record $(grep -m1 "Begin processing the" cmsRun.log | sed 's/.* at //')"
+    echo "last_record $(grep "Begin processing the" cmsRun.log | tail -1 | sed 's/.* at //')"
+} > "$WORKDIR/$OUT_DIR/metrics/${STEP}_${JOB}.timing" || true
 OUTPUT=${STEP}_output.root
 # Old releases (CMSSW_4_2) report exceptions in another format and can leave
 # an output file, so every check applies: no empty output may be used.
