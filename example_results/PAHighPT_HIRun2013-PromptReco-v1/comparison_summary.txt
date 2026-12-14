@@ -1,0 +1,31 @@
+Events in our output:        36493
+Events in reference:         36493
+Events matched (run, event): 36493
+Our events not in reference: 0
+
+Branches compared: 131
+  DIFFERENT                8
+  MISSING_IN_OURS          0
+  MISSING_IN_REFERENCE     0
+  PRECISION                3
+  IDENTICAL                115
+  ZERO_FILLED_IN_REFERENCE 0
+  NOT_IN_REFERENCE         5
+
+FAIL: see DIFFERENT / MISSING branches below
+Not stored in the reference, so not compared: ZDC
+
+3 matched events differ (all in differing_events.csv):
+  run 210676 lumi 489 event 476407300: Tau_eta Tau_mass Tau_phi Tau_pt
+  run 210676 lumi 504 event 489322474: Track_chi2 Track_dxy Track_dz Track_eta Track_phi Track_pt
+  run 210676 lumi 510 event 494632729: Conversion_vtxChi2
+
+Branches with differing values (most first; compared where object counts agree):
+  Tau_eta                                      21 of 1287807 values differ, max |diff| 8.185, mean shift 0 (Wilcoxon p 0.83)
+  Tau_mass                                     21 of 1287807 values differ, max |diff| 2.812, mean shift 0 (Wilcoxon p 0.97)
+  Tau_phi                                      21 of 1287807 values differ, max |diff| 5.906, mean shift 0 (Wilcoxon p 0.89)
+  Tau_pt                                       21 of 1287807 values differ, max |diff| 10.55, mean shift 0 (Wilcoxon p 0.89)
+  Track_chi2                                    1 of 7757881 values differ, max |diff| 1.431e-05
+  Track_dxy                                     1 of 7757881 values differ, max |diff| 9.686e-08
+  Track_dz                                      1 of 7757881 values differ, max |diff| 4.292e-06
+  Track_pt                                      1 of 7757881 values differ, max |diff| 7.153e-07

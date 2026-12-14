@@ -1,0 +1,13 @@
+Hardware of the cmsRun steps (6 step jobs)
+
+  reco    AMD 6
+
+  job  step    vendor model                                         source
+  1    reco    AMD    AMD EPYC-Genoa Processor                      ran
+  2    reco    AMD    AMD EPYC-Genoa Processor                      ran
+  3    reco    AMD    AMD EPYC-Milan Processor                      ran
+  4    reco    AMD    AMD EPYC-Genoa Processor                      ran
+  5    reco    AMD    AMD EPYC-Milan Processor                      ran
+  6    reco    AMD    AMD EPYC-Milan Processor                      ran
+
+

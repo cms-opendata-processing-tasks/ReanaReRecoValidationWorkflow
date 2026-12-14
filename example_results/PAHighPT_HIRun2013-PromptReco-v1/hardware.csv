@@ -1,0 +1,7 @@
+job,step,host,vendor,model,cores,source
+1,reco,reana-run-job-aa27753a-b608-4fad-a1fd-b39a6a8b4ee7-cfrqd,AMD,AMD EPYC-Genoa Processor,,ran
+2,reco,reana-run-job-1f496daa-bc72-4e94-a924-525e82d69f7a-4kq9c,AMD,AMD EPYC-Genoa Processor,,ran
+3,reco,reana-run-job-def3d13f-c795-4616-a296-2a46a206f2c2-xb4gx,AMD,AMD EPYC-Milan Processor,,ran
+4,reco,reana-run-job-8b81867f-db40-43d7-ac87-1ae6248c4f78-xmnnz,AMD,AMD EPYC-Genoa Processor,,ran
+5,reco,reana-run-job-3815452f-b605-4a01-ad08-be5b72209d0f-mzfq8,AMD,AMD EPYC-Milan Processor,,ran
+6,reco,reana-run-job-b6fb0556-e2b3-49c1-89fb-7b0d78be6981-zmgz4,AMD,AMD EPYC-Milan Processor,,ran
