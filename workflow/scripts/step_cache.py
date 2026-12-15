@@ -94,6 +94,11 @@ def read_host(path):
     return dict(zip(HOST_FIELDS, fields))
 
 
+def read_formats(path):
+    """A results/metrics/<step>_<job>.tier line, "<input> <output>", or ""."""
+    return open(path).readline().strip() if os.path.exists(path) else ""
+
+
 def write_cached_host(cache_dir, step, key, job):
     sidecar = cache_path(cache_dir, step, key)[:-len(".root")] + ".json"
     info = json.load(open(sidecar)) if os.path.exists(sidecar) else {}
@@ -102,6 +107,11 @@ def write_cached_host(cache_dir, step, key, job):
     with open(os.path.join("results", "metrics", "%s_%d.host" % (step, job)), "w") as f:
         f.write("\t".join([host.get(k, "unknown") for k in HOST_FIELDS[:4]]
                           + ["cache " + info.get("workflow", "?")]) + "\n")
+    # The data formats, "<input> <output>" (run_step.sh), for the next step's
+    # input and the metrics; older cache entries have none.
+    if info.get("formats"):
+        with open(os.path.join("results", "metrics", "%s_%d.tier" % (step, job)), "w") as f:
+            f.write(info["formats"] + "\n")
 
 
 def store(cache_dir, job_file, step, output, confirm):
@@ -129,7 +139,8 @@ def store(cache_dir, job_file, step, output, confirm):
         with open(dest[:-len(".root")] + ".json", "w") as f:
             json.dump({"step": step, "input": job_line, "stored": time.strftime("%Y-%m-%d %H:%M:%S"),
                        "workflow": os.environ.get("REANA_WORKFLOW_NAME", ""),
-                       "hardware": read_host(host_file_for(output))}, f, indent=1)
+                       "hardware": read_host(host_file_for(output)),
+                       "formats": read_formats(host_file_for(output)[:-len(".host")] + ".tier")}, f, indent=1)
         message = "%s stored as %s" % (step, dest)
     print(message)
     with open(confirm, "w") as f:

@@ -10,7 +10,9 @@
 # The first step reads its file and lumi ranges from its line of the plan
 # (plan_inputs.py). Writes results/<step>_<job>.root, its log in
 # step_logs/<step>_<job>.log, time, memory and hardware in results/metrics/,
-# and results/<step>_<job>_confirm.txt when done.
+# and results/<step>_<job>_confirm.txt when done. Each pass's data formats,
+# "<input> <output>", go in results/metrics/<pass>_<job>.tier, for the logs
+# and metrics.
 #
 # A step runs the cmsRun passes recipe/<step>.passes lists ("<pass> <recipe>"
 # per line, resolve_recipe.py): usually only itself, but a rereco of prompt
@@ -77,13 +79,27 @@ if [ -n "$CACHE_FILE" ] && [ -f "$CACHE_FILE" ]; then
     fi
 fi
 
+# tier_of <input>: the data format of an input, from the .tier file of the
+# pass that wrote it or else from its path (/store/data/<era>/<dataset>/RAW/...).
+tier_of() {
+    case $1 in
+        file:results/*)
+            local f
+            f=results/metrics/$(basename "${1#file:}" .root).tier
+            if [ -s "$f" ]; then cut -d' ' -f2 "$f"; else echo "?"; fi ;;
+        *) echo "$1" | tr / '\n' | grep -m1 -xE 'RAW|RAW-RECO|RECO|AOD|MINIAOD|NANOAOD|FEVT|FEVTDEBUG|USER' || echo "?" ;;
+    esac
+}
+
 LUMIS=""
+PLAN_PATH=""
 if [ -n "$PLAN" ]; then
     # This job's line of the plan: "<path>[<TAB><lumi ranges>]".
     LINE=$(sed -n "${JOB}p" "$PLAN")
     [ -n "$LINE" ] || fail "No input for job $JOB in $PLAN"
     LUMIS=$(echo "$LINE" | cut -s -f2)
-    INPUT=${INPUT:-$MGM/$(echo "$LINE" | cut -f1)}
+    PLAN_PATH=$(echo "$LINE" | cut -f1)
+    INPUT=${INPUT:-$MGM/$PLAN_PATH}
 fi
 
 PASSES=recipe/$STEP.passes
@@ -99,16 +115,25 @@ FAILED_PASS=""
 INTERMEDIATE=""
 PASS_INPUT=$INPUT
 PASS_LUMIS=$LUMIS
+# The plan's path names the format; a staged copy's doesn't.
+PASS_TIER=$(tier_of "${PLAN_PATH:-$INPUT}")
+FORMATS=""
+STEP_FORMATS=""
 while read -r PASS RECIPE; do
     [ -n "$PASS" ] || continue
+    FORMATS="$PASS_TIER -> ?"
+    echo "=== $STEP step, $PASS pass, job $JOB: $PASS_TIER input ===" >> "$STEP_LOG"
     echo "$HOST_LINE" > "results/metrics/${PASS}_${JOB}.host"
     # The work area goes in its own temporary directory, removed even after a failure.
     WORK_TMP=$(mktemp -d)
     TMPDIR=$WORK_TMP /usr/bin/time -f "%e\t%M" -o "results/metrics/${PASS}_${JOB}.tsv" \
         bash "$SCRIPTS/cmsrun_step.sh" --step "$PASS" --job "$JOB" --recipe "$RECIPE" --input "$PASS_INPUT" \
-        --events "$EVENTS" --lumis "$PASS_LUMIS" --threads 1 >> "$STEP_LOG" 2>&1 || STATUS=$?
+        --events "$EVENTS" --lumis "$PASS_LUMIS" --threads 1 --input-tier "$PASS_TIER" >> "$STEP_LOG" 2>&1 || STATUS=$?
     rm -rf "$WORK_TMP"
     if [ "$STATUS" != "0" ]; then FAILED_PASS=$PASS; break; fi
+    PASS_TIER=$(tier_of "file:results/${PASS}_${JOB}.root")
+    FORMATS="$(cut -d' ' -f1 "results/metrics/${PASS}_${JOB}.tier") -> $PASS_TIER"
+    STEP_FORMATS="${STEP_FORMATS:+$STEP_FORMATS, }$FORMATS"
     if [ "$PASS" != "$STEP" ]; then
         # The next pass reads all of this one's events.
         INTERMEDIATE="$INTERMEDIATE results/${PASS}_${JOB}.root"
@@ -120,6 +145,7 @@ done < "$PASSES"
 [ -z "$INTERMEDIATE" ] || rm -f $INTERMEDIATE
 cat "$STEP_LOG"
 
-[ "$STATUS" = "0" ] || fail "$FAILED_PASS pass of $STEP, job $JOB, failed with status $STATUS, see $STEP_LOG"
-echo "$STEP step done" > "$CONFIRM"
+[ "$STATUS" = "0" ] || fail "$FAILED_PASS pass ($FORMATS) of $STEP, job $JOB, failed with status $STATUS, see $STEP_LOG"
+echo "$STEP step done: $STEP_FORMATS" > "$CONFIRM"
+echo "$STEP step, job $JOB: $STEP_FORMATS"
 finish 0

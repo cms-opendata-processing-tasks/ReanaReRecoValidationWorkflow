@@ -68,3 +68,15 @@ else:
         _non_dqm = [m for m in _candidates if m.type_() != "DQMRootOutputModule"]
         _main = _non_dqm and _non_dqm[0] or _candidates[0]
     _main.fileName = cms.untracked.string(_output)
+
+# The kept output's data format, for the logs and metrics (cmsrun_step.sh).
+if _os.environ.get("RUNSTEP_TIER_FILE"):
+    if _step == "nano":
+        _out_tier = "NANOAOD"
+    elif hasattr(_main, "dataset") and hasattr(_main.dataset, "dataTier"):
+        _out_tier = _main.dataset.dataTier.value() or "?"
+    else:
+        _out_tier = "?"
+    _f = open(_os.environ["RUNSTEP_TIER_FILE"], "w")
+    _f.write(_out_tier + "\n")
+    _f.close()

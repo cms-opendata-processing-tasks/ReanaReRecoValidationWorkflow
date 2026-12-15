@@ -4,15 +4,18 @@
 #
 #   cmsrun_step.sh --step reco --job 1 --recipe recipe/reco.sh \
 #       --input root://eoscms.cern.ch//eos/cms/store/.../file.root --events 10 \
-#       [--lumis 278820:1-278820:20] [--threads 1] [--out-dir results]
+#       [--lumis 278820:1-278820:20] [--threads 1] [--out-dir results] [--input-tier RAW]
 #
 # The recipe (release, arch, global tag, config) is a recipe/<step>.sh file
 # written by resolve_recipe.py. Exits non-zero if cmsRun fails or processes no event.
+# Writes <out_dir>/metrics/<step>_<job>.tier, "<input format> <output format>"
+# (the output's from the config's kept output module, customise_step.py).
 set -e
 
 THREADS=""
 LUMIS=""
 OUT_DIR=results
+INPUT_TIER="?"
 while [ $# -gt 0 ]; do
     case $1 in
         --step) STEP=$2 ;;
@@ -23,6 +26,7 @@ while [ $# -gt 0 ]; do
         --lumis) LUMIS=$2 ;;
         --threads) THREADS=$2 ;;
         --out-dir) OUT_DIR=$2 ;;
+        --input-tier) INPUT_TIER=$2 ;;
         *) echo "Unknown argument $1" >&2; exit 2 ;;
     esac
     shift 2
@@ -52,7 +56,7 @@ eval "$(scramv1 runtime -sh)"
 fetch_config
 
 export RUNSTEP_STEP=$STEP RUNSTEP_JOB=$JOB RUNSTEP_INPUT=$INPUT RUNSTEP_EVENTS=$EVENTS \
-    RUNSTEP_LUMIS=$LUMIS RUNSTEP_THREADS=$THREADS
+    RUNSTEP_LUMIS=$LUMIS RUNSTEP_THREADS=$THREADS RUNSTEP_TIER_FILE=$AREA/output.tier
 cat "$SCRIPTS/customise_step.py" >> "$CONFIG_FILE"
 mkdir -p "$WORKDIR/cfg_files" "$WORKDIR/$OUT_DIR/metrics"
 cp "$CONFIG_FILE" "$WORKDIR/cfg_files/${STEP}_config_${JOB}.py"
@@ -86,8 +90,10 @@ if [ -n "$FAILURE" ]; then
 fi
 
 stat -c%s "$OUTPUT" > "$WORKDIR/$OUT_DIR/metrics/${STEP}_${JOB}.size"
+OUTPUT_TIER=$(cat output.tier 2>/dev/null || true)
+echo "${INPUT_TIER:-?} ${OUTPUT_TIER:-?}" > "$WORKDIR/$OUT_DIR/metrics/${STEP}_${JOB}.tier"
 cp "$OUTPUT" "$WORKDIR/$OUT_DIR/${STEP}_${JOB}.root"
 sync
 cd "$WORKDIR"
 rm -rf "$AREA"
-echo "$STEP of job $JOB done"
+echo "$STEP of job $JOB done: ${INPUT_TIER:-?} -> ${OUTPUT_TIER:-?}"
