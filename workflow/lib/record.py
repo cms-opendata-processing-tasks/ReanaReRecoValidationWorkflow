@@ -36,6 +36,16 @@ IMAGE_BY_OS = {
     "slc7": "gitlab-registry.cern.ch/cms-cloud/cmssw-docker/cc7-cms",
 }
 
+# Fixed builds of those images. The registry keeps only the newest five of
+# each: cc7-cms is rebuilt weekly, so its tag is gone there after about five
+# weeks, and only the CVMFS copies (/cvmfs/unpacked.cern.ch), which are kept
+# longer, can be fixed. slc5-cms and slc6-cms are no longer rebuilt regularly.
+IMAGE_TAGS = {
+    IMAGE_BY_OS["slc5"]: "2026-06-18-6f98c83e",
+    IMAGE_BY_OS["slc6"]: "2026-02-12-876948c3",
+}
+CVMFS_IMAGE_TAGS = dict(IMAGE_TAGS, **{IMAGE_BY_OS["slc7"]: "2026-12-22-30eec76c"})
+
 VALIDATED_RUNS_TITLE = "CMS list of validated runs"
 
 
@@ -81,6 +91,12 @@ def scram_arch_for(release):
 
 def image_for_arch(arch):
     return IMAGE_BY_OS.get(arch.split("_", 1)[0], "")
+
+
+def tagged_image(image, tags=IMAGE_TAGS):
+    """The image with its fixed tag; as it is if it has a tag or none is fixed."""
+    has_tag = ":" in image.rsplit("/", 1)[-1]
+    return image if has_tag or image not in tags else image + ":" + tags[image]
 
 
 def release_key(release):

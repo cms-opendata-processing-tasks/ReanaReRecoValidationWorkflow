@@ -1,7 +1,6 @@
 # REANA 0.9.4 (reana.cern.ch) HTCondor workarounds, on with reana_compat: "0.9".
 # Delete this file, scripts/reana094_compat.sh and their include once REANA
-# 0.95 runs there; the Snakefile's hook defaults then apply. What each part
-# works around: README.md ("REANA 0.9.4 workarounds") and docs/known-issues.md.
+# 0.95 runs there; the Snakefile's hook defaults then apply.
 
 # 1. HTCondor outputs reach the workspace ~12 s after the job is reported
 #    finished, longer than Snakemake's 3 s default wait, which REANA can't set.
@@ -10,8 +9,11 @@ if hasattr(workflow, "_latency_wait"):
 
 # 2. The image unpacked on CVMFS (Singularity), not Docker: 0.9.4 can't request
 #    memory, and UL reco (4-5 GB) crashes in Docker's 2 GB.
-STEP_CONTAINER = {step: "/cvmfs/unpacked.cern.ch/" + image + ("" if ":" in image else ":latest")
-                  for step, image in cfg.images.items()}
+def unpacked_image(image):
+    image = record.tagged_image(image, record.CVMFS_IMAGE_TAGS)
+    return "/cvmfs/unpacked.cern.ch/" + image + ("" if ":" in image else ":latest")
+
+STEP_CONTAINER = {step: unpacked_image(image) for step, image in cfg.images.items()}
 STEP_RESOURCES = {
     "compute_backend": "htcondorcern",
     "htcondor_max_runtime": cfg.htcondor_max_runtime,

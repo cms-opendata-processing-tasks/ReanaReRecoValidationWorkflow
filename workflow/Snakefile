@@ -1,6 +1,6 @@
 # CMS RAW reprocessing validation: reruns the official processing of an Open
 # Data record's RAW input and compares the output with the record's files.
-# Parameters: README.md. Known REANA/CMS issues: docs/known-issues.md.
+# Parameters: README.md.
 #
 # No f-strings in the Snakefile or rules: Snakemake 7 can't tokenize them
 # under Python 3.12 (reana-client). Plain Python modules (lib/, scripts/) can.
@@ -9,15 +9,18 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(workflow.basedir, "lib"))
+import record
 from config import load_settings
 
 cfg = load_settings(config)
 
 # Docker Hub images through CERN's pull-through cache: pulling from Docker Hub
 # directly hits its rate limit on the REANA clusters (429 Too Many Requests).
-OPENDATACLIENT_CONTAINER = "docker://registry.cern.ch/docker.io/cernopendata/cernopendata-client:latest"
-PYTHON_CONTAINER = "registry.cern.ch/docker.io/library/python:3.11-slim"
-# dasgoclient, and ROOT from CMSSW_10_6 for haddnano.
+OPENDATACLIENT_CONTAINER = "docker://registry.cern.ch/docker.io/cernopendata/cernopendata-client:1.0.0"
+# Its packages: scripts/python_constraints.txt.
+PYTHON_CONTAINER = "registry.cern.ch/docker.io/library/python:3.11.18-slim"
+# dasgoclient, and ROOT from CMSSW_10_6 for haddnano. No fixed tag: the
+# registry deletes this image's after about five weeks (lib/record.py).
 CC7_CONTAINER = "docker://gitlab-registry.cern.ch/cms-cloud/cmssw-docker/cc7-cms"
 
 # Exported to the first step and its staging, which add it as eventsToProcess.
@@ -25,7 +28,7 @@ EVENTS_ENV = ("RUNSTEP_EVENTS_TO_PROCESS=%s " % cfg.events_to_process) if cfg.ev
 
 def step_image(step):
     """The CMSSW image a step runs in (lib/config.py: its build's OS)."""
-    return "docker://" + cfg.images[step]
+    return "docker://" + record.tagged_image(cfg.images[step])
 
 JOB_INPUTS = "job_inputs.txt"
 PROVENANCE = "reference_provenance.json"
