@@ -14,7 +14,7 @@ branch by branch. Given only a record id, the workflow finds:
 
 The validation of the reprocessing workflow is based on reprocessing RAW events and comparing them to the published files of the same processing. The reprocessed events should be an exact match to the published reference when using the correct software versions configurations.
 
-The events are paired by run and event, after which files are either compared based on all shared branches (AOD/RECO) or flattened into NanoAOD-style formats where selected branches are compared. The comparison itself is done with np.equal and the reprocessing is reported as IDENTICAL (bit-for-bit equal), PRECISION (last bit of value can differ) or DIFFERENT (anyhthing larger / different amount of objects). Note that only event-level content is compared. Lumi/run-level products and AOD/RECO collections outside the flattened set are outside the comparison.
+The events are paired by run and event, after which files are either compared based on all shared branches (AOD/RECO) or flattened into NanoAOD-style formats where selected branches are compared. The comparison itself is done with np.equal and the reprocessing is reported as IDENTICAL (bit-for-bit equal), PRECISION (last bit of value can differ) or DIFFERENT (anyhthing larger / different amount of objects). PASS also needs the same events on both sides: it fails if an event we wrote isn't in the reference, or if the reference has an event our jobs read, or one of a lumi section they processed in full, that is missing from our output (`results/unmatched_events.csv` lists them), and if either side has a branch the other lacks. Two cases are listed but don't fail: trigger bits that are False in every matched reference event (another run's menu), and collections whose product isn't stored in the reference files. Note that only event-level content is compared. Lumi/run-level products and AOD/RECO collections outside the flattened set are outside the comparison.
 
 
 
@@ -74,7 +74,7 @@ reana-client ls -w val_<record> results/
 | `num_files` | 1 | Jobs, one per input file with validated lumis. |
 | `jobs_per_file` | 1 | Jobs per input file: its validated lumi sections are split into this many jobs of consecutive lumis (a 2013 pPb RAW file has 2 lumis of ~6000 events, ~6 h of reco). `num_files` stays the number of files. |
 | `eventsPerJob` | 1 | Events per job. With `reana_compat: "0.9"`, keep a job's input well below 1 GB (2016 RAW: ~0.7 MB/event). |
-| `cache_dir` | off | EOS directory caching step outputs between runs (`scripts/step_cache.py`). |
+| `cache_dir` | off | EOS directory caching step outputs between runs (`scripts/step_cache.py`). An output is reused only for the same input, lumis, events, recipe, container and step scripts. |
 | `eos_outdir` | **required** | EOS directory you can write to (`/eos/...`) for the results. |
 | `store_outputs` | false | Also copy the reprocessed files (each job's final-step output) to `<eos_outdir>/<results_name>/<final step>/`, with `manifest.txt` listing each file's size, RAW input and lumi ranges. |
 | `results_name` | input, record, run id | Subfolder of `eos_outdir`. |
@@ -82,7 +82,7 @@ reana-client ls -w val_<record> results/
 | `step_memory_gb` | 6 | Memory per cmsRun job in GB: HTCondor's request or the Kubernetes limit (2013 pPb prompt reco peaks at 7.4 GB; reana-qa allows Kubernetes up to 9.5 GiB). |
 | `comparison_memory` | cluster default | Kubernetes memory limit of the comparison jobs, e.g. `8Gi` when comparing whole files (reana-qa default 3 GiB, maximum 9.5 GiB). |
 | `htcondor_max_runtime` | `workday` | HTCondor job flavour or seconds. |
-| `reana_compat` | `"0.9"` | `"0.9"`: the REANA 0.9.4 workarounds below; `"none"` on REANA 0.95. |
+| `reana_compat` | `"0.9"` | `"0.9"`: the REANA 0.9.4 workarounds (`rules/reana094_htcondor.smk`); `"none"` on REANA 0.95. |
 | **Debugging** | | |
 | `lumis_to_process` | | `run:lumi[-run:lumi],...` for every job, instead of the validated lumis. |
 | `events_to_process` | | `run:event[-run:event],...`: only these events of each job's input are processed (first step and staging), e.g. to rerun single differing events. |
@@ -96,6 +96,15 @@ arch, global tag and config and where each came from.
 1. **record**: the record's methodology text;
 2. **provenance**: the reference files' own provenance (`reference_provenance.json`);
 3. **override**: `recipe_override`.
+
+## Software versions
+
+Python packages are fixed in `scripts/python_constraints.txt`, and images by
+tag in the `Snakefile` and `lib/record.py` (`IMAGE_TAGS`). The exception is
+`cc7-cms`: the registry deletes its builds after about five weeks, so its tag
+is fixed only where steps run from the CVMFS copy (`reana_compat: "0.9"`), and
+it is the latest build elsewhere. An `image` in `recipe_override` without a
+tag gets the fixed one, if it is one of these images.
 
 ## Layout
 
@@ -115,6 +124,8 @@ workflow/
   scripts/cmsrun_step.sh    one cmsRun step; also usable by hand on lxplus
   scripts/customise_step.py appended to the step config: input, events, output
   scripts/stage_input.sh    copies a job's events into the workspace (compat)
+  scripts/processed_events.py  the events and lumis the jobs read, for the comparison
+  scripts/python_constraints.txt  Python package versions of the light rules
   scripts/hardware_report.py  hardware per step and job (results/hardware.*)
   raw_files/                curated RAW file lists
 ```

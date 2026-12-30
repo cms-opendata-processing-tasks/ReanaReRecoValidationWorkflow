@@ -7,7 +7,6 @@
 # - Each HTCondor job returns its whole directory, the workspace it was sent
 #   included, and HTCondor removes jobs returning more than 1 GB: before the
 #   job ends, every file it didn't write is deleted from its directory.
-# See docs/known-issues.md.
 
 compat_begin() {
     # Transferred files get the transfer time: a second either side of the

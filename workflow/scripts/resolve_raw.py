@@ -57,7 +57,7 @@ if not os.path.isdir(EOS_PREFIX + "/store"):
 
 # The record's validated runs, lowest first, until their files on CMS EOS
 # disk are enough for num_files jobs. DAS lists every RAW file, but most are
-# only on tape (see docs/known-issues.md).
+# only on tape.
 runs = sorted(int(r) for r in meta.get("run_numbers") or [])
 if not runs:
     sys.exit("The record lists no run numbers")

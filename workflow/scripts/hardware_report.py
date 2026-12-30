@@ -5,8 +5,7 @@
 Reads results/metrics/<step>_<job>.host (written by run_step.sh, or by
 step_cache.py for outputs taken from the cache) and writes <out>.csv, one row
 per step and job, and <out>.txt, a summary that flags jobs whose reco or pat
-ran on AMD: CMSSW_10_6 reco there differs from the Intel-made reference
-(docs/known-issues.md).
+ran on AMD: CMSSW_10_6 reco there differs from the Intel-made reference.
 """
 import csv
 import glob
@@ -47,7 +46,7 @@ def summary(rows):
     lines.append("")
     if flagged:
         lines.append("WARNING: reco or pat ran on AMD in jobs %s; CMSSW_10_6 reco on AMD differs from "
-                     "the reference at float level (docs/known-issues.md)." % ", ".join(map(str, flagged)))
+                     "the reference at float level." % ", ".join(map(str, flagged)))
     else:
         lines.append("No reco or pat step ran on AMD.")
     return "\n".join(lines) + "\n"
