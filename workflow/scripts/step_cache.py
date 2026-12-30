@@ -9,7 +9,8 @@ import time
 # an input that was already processed the same way isn't processed again. Mainly for testing wf
 #
 # Usage:
-#   step_cache.py lookup <cache_dir> <job_inputs.txt> <events> <threads> <code_files> <steps> <out_dir>
+#   step_cache.py lookup <cache_dir> <job_inputs.txt> <events> <threads> <events_to_process> <containers>
+#                 <code_files> <steps> <out_dir>
 #       For every job: computes each step's cache key, finds the last step of
 #       the chain that is cached, restores its output to
 #       results/<step>_<job>.root and writes <out_dir>/job_<job>.txt
@@ -21,12 +22,15 @@ import time
 #       Stores a step output that was produced by running (status "run").
 #
 # A step's key covers what determines its output: the input file and its lumi
-# ranges, the event and thread counts, the step's recipe (recipe/<step>.json:
-# release, arch, global tag, config) and the step scripts (code_files,
-# comma-separated). Later steps chain on the key of the step before them.
+# ranges, the event and thread counts, events_to_process, the step's container
+# (containers: {step: image} as JSON), its recipe (what run_step.sh runs: the
+# .sh of each pass recipe/<step>.passes lists, a prompt reco pass included)
+# and the step scripts (code_files, comma-separated). Later steps chain on the
+# key of the step before them.
+#
+# With the first step's output, the list of events it read is kept
+# (results/metrics/input_<job>.events, processed_events.py).
 
-# The recipe fields that determine the output (not its sources or notes).
-RECIPE_FIELDS = ("release", "scram_arch", "global_tag", "config", "set_global_tag")
 # Fields of a results/metrics/<step>_<job>.host line (run_step.sh).
 HOST_FIELDS = ("host", "vendor", "model", "cores", "source")
 
@@ -45,21 +49,29 @@ def cache_path(cache_dir, step, key):
 
 
 def recipe_text(step):
-    recipe = json.load(open(os.path.join("recipe", step + ".json")))
-    return json.dumps({k: recipe[k] for k in RECIPE_FIELDS}, sort_keys=True)
+    """Everything a step's recipe runs: each pass's shell recipe, and the
+    content of a config in the workspace (the recipe only has its path)."""
+    passes = read(os.path.join("recipe", step + ".passes"))
+    texts = [passes] + [read(line.split()[1]) for line in passes.splitlines() if line.strip()]
+    recipe = json.loads(read(os.path.join("recipe", step + ".json")))
+    for config in [recipe["config"]] + [p["config"] for p in recipe.get("passes", [])]:
+        if "path" in config:
+            texts.append(read(config["path"]))
+    return json.dumps(texts)
 
 
-def lookup(cache_dir, job_inputs, events, threads, code_files, steps, out_dir):
+def lookup(cache_dir, job_inputs, events, threads, events_to_process, containers, code_files, steps, out_dir):
     steps = steps.split(",")
     os.makedirs(out_dir, exist_ok=True)
     os.makedirs("results", exist_ok=True)
-    step_inputs = {step: recipe_text(step) for step in steps}
+    containers = json.loads(containers)
+    step_inputs = {step: containers[step] + "|" + recipe_text(step) for step in steps}
     shell_hash = sha("".join(read(path) for path in code_files.split(",")))
     jobs = [line.rstrip("\n") for line in open(job_inputs) if line.strip()]
 
     for job, job_line in enumerate(jobs, 1):
         keys = []
-        previous = sha("|".join([job_line, str(events), str(threads), shell_hash]))
+        previous = sha("|".join([job_line, str(events), str(threads), events_to_process, shell_hash]))
         for step in steps:
             previous = sha(previous + "|" + step + "|" + step_inputs[step])
             keys.append(previous)
@@ -112,6 +124,13 @@ def write_cached_host(cache_dir, step, key, job):
     if info.get("formats"):
         with open(os.path.join("results", "metrics", "%s_%d.tier" % (step, job)), "w") as f:
             f.write(info["formats"] + "\n")
+    if info.get("events_read"):
+        with open(events_read_file(job), "w") as f:
+            f.write(info["events_read"])
+
+
+def events_read_file(job):
+    return os.path.join("results", "metrics", "input_%s.events" % job)
 
 
 def store(cache_dir, job_file, step, output, confirm):
@@ -135,12 +154,18 @@ def store(cache_dir, job_file, step, output, confirm):
         # taken for a cached output.
         tmp = "%s.tmp-%d" % (dest, os.getpid())
         shutil.copyfile(output, tmp)
-        os.rename(tmp, dest)
+        # The first step (the job file's first line) read the plan's file.
+        events_read = ""
+        job = os.path.splitext(os.path.basename(output))[0].rsplit("_", 1)[1]
+        if step == next(iter(entries)) and os.path.exists(events_read_file(job)):
+            events_read = read(events_read_file(job))
         with open(dest[:-len(".root")] + ".json", "w") as f:
             json.dump({"step": step, "input": job_line, "stored": time.strftime("%Y-%m-%d %H:%M:%S"),
                        "workflow": os.environ.get("REANA_WORKFLOW_NAME", ""),
                        "hardware": read_host(host_file_for(output)),
-                       "formats": read_formats(host_file_for(output)[:-len(".host")] + ".tier")}, f, indent=1)
+                       "formats": read_formats(host_file_for(output)[:-len(".host")] + ".tier"),
+                       "events_read": events_read}, f, indent=1)
+        os.rename(tmp, dest)    # last: an output in the cache has its .json
         message = "%s stored as %s" % (step, dest)
     print(message)
     with open(confirm, "w") as f:
@@ -155,7 +180,7 @@ def host_file_for(output):
 
 if __name__ == "__main__":
     if sys.argv[1] == "lookup":
-        lookup(*sys.argv[2:9])
+        lookup(*sys.argv[2:11])
     elif sys.argv[1] == "store":
         store(*sys.argv[2:7])
     else:

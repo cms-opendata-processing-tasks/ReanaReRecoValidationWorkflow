@@ -1,6 +1,6 @@
 # Step output cache on EOS (cache_dir; empty disables it), shared between
-# runs: a step already run on the same input, lumis, events, recipe and step
-# scripts is restored instead of rerun (scripts/step_cache.py).
+# runs: a step already run on the same input, lumis, events, recipe, container
+# and step scripts is restored instead of rerun (scripts/step_cache.py).
 
 CACHE_JOB = ["results/cache/job_{jobIndex}.txt"] if cfg.cache_dir else []
 # The step scripts: changing them changes every cache key.
@@ -18,17 +18,19 @@ if cfg.cache_dir:
         input:
             JOB_INPUTS,
             STEP_CODE,
-            ["recipe/" + step + ".json" for step in cfg.steps]
+            ["recipe/%s.%s" % (step, ext) for step in cfg.steps for ext in ("json", "sh", "passes")]
         output:
             expand("results/cache/job_{jobIndex}.txt", jobIndex=cfg.jobs)
         params:
             steps=",".join(cfg.steps),
-            code=",".join(STEP_CODE)
+            code=",".join(STEP_CODE),
+            containers=json.dumps(STEP_CONTAINER)
         container:
             PYTHON_CONTAINER
         shell:
             """
             python3 workflow/scripts/step_cache.py lookup {cfg.cache_dir} {JOB_INPUTS} {cfg.events_per_job} 1 \\
+                "{cfg.events_to_process}" '{params.containers}' \\
                 {params.code} {params.steps} results/cache
             """
 
