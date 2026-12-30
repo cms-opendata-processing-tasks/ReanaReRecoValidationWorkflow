@@ -8,7 +8,11 @@
 #
 # Usage: aod_dump.py <files.txt> <output.root> [events.txt]
 #   files.txt   one input file per line (path or root:// URL)
-#   events.txt  optional "run:event" per line; only these events are kept
+#   events.txt  optional; only these events are kept: "run:event" per line, or
+#               "run:lumi:all" for every event of a lumi section
+#
+# Next to "Events", the tree "Stored" (one entry) says for each collection
+# whether any input file has its product (1) or not (0): both leave nX at 0.
 import os
 import sys
 import time
@@ -58,12 +62,15 @@ events_txt = len(sys.argv) > 3 and sys.argv[3] or None
 
 input_files = [l.strip() for l in open(files_txt) if l.strip()]
 wanted = None
+wanted_lumis = set()
 if events_txt:
     wanted = set()
     for line in open(events_txt):
-        if line.strip():
-            run, event = line.strip().split(":")
-            wanted.add((int(run), int(event)))
+        fields = line.strip().split(":")
+        if len(fields) == 3:
+            wanted_lumis.add((int(fields[0]), int(fields[1])))
+        elif line.strip():
+            wanted.add((int(fields[0]), int(fields[1])))
 
 # Collection labels changed between eras; the first one present is used.
 # "module:instance" for products with an instance name.
@@ -213,14 +220,40 @@ CENTRALITY_FIELDS = [("EtHFhitSum", lambda o: o.EtHFhitSum()), ("EtHFtowerSum", 
                      ("EtEESum", lambda o: o.EtEESum()), ("EtMidRapiditySum", lambda o: o.EtMidRapiditySum()),
                      ("multiplicityPixel", lambda o: o.multiplicityPixel()), ("Ntracks", lambda o: o.Ntracks()),
                      ("zdcSum", lambda o: o.zdcSum())]
+
+
+def stored_collections(files):
+    """The collections with a product in any of the files, from the names of
+    their Events branches, <type>_<module>_<instance>_<process>."""
+    labels = set()
+    for path in files:
+        f = ROOT.TFile.Open(path)
+        if not f or f.IsZombie():
+            sys.exit("Can't open " + path)
+        for branch in f.Get("Events").GetListOfBranches():
+            parts = branch.GetName().rstrip(".").split("_")
+            if len(parts) == 4:
+                labels.add((parts[1], parts[2]))
+        f.Close()
+    return set(coll for coll in LABELS for label in LABELS[coll]
+               if tuple((label + ":").split(":")[:2]) in labels)
+
+
 MAX_OBJECTS = {"Track": 20000, "PFCand": 50000}
 DEFAULT_MAX = 2000
 
+stored = stored_collections(input_files)
 # Written under a temporary name and renamed when complete: if REANA loses
 # track of the job (reana-qa's 400 on job status), Snakemake deletes the
 # output while this keeps writing, and a file open since the start would be lost.
 partial_root = output_root + ".part"
 out = ROOT.TFile(partial_root, "RECREATE")
+stored_tree = ROOT.TTree("Stored", "Stored")
+stored_flags = {}
+for coll in FIELDS:
+    stored_flags[coll] = array("i", [int(coll in stored)])
+    stored_tree.Branch(coll, stored_flags[coll], coll + "/I")
+stored_tree.Fill()
 tree = ROOT.TTree("Events", "Events")
 
 ev_run = array("I", [0])
@@ -365,7 +398,7 @@ for event in events:
         mark("%d events read, %d written" % (n_seen, n_written))
     eid = event.eventAuxiliary().id()
     run, lumi, evt = eid.run(), eid.luminosityBlock(), eid.event()
-    if wanted is not None and (run, evt) not in wanted:
+    if wanted is not None and (run, evt) not in wanted and (run, lumi) not in wanted_lumis:
         continue
 
     ev_run[0] = run
@@ -442,7 +475,7 @@ for event in events:
 
     tree.Fill()
     n_written += 1
-    if wanted is not None and n_written == len(wanted):
+    if wanted is not None and not wanted_lumis and n_written == len(wanted):
         break
 
 out.Write()
@@ -450,8 +483,10 @@ out.Close()
 os.rename(partial_root, output_root)
 mark("output written: %d events" % n_written)
 print("Read %d events, wrote %d to %s" % (n_seen, n_written, output_root))
-if wanted is not None and n_written < len(wanted):
-    print("WARNING: %d requested events not found in the input" % (len(wanted) - n_written))
+if wanted is not None and not wanted_lumis and n_written < len(wanted):
+    # Not an error here: an event we read may be one the official processing
+    # filtered out. Event_comparison.py reports the unmatched ones.
+    print("NOTE: %d requested events not found in the input" % (len(wanted) - n_written))
 if unreadable:
     print("WARNING: collections left empty because FWLite couldn't read them: %s" % ", ".join(sorted(unreadable)))
 if n_written == 0:

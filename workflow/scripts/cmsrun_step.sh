@@ -4,18 +4,21 @@
 #
 #   cmsrun_step.sh --step reco --job 1 --recipe recipe/reco.sh \
 #       --input root://eoscms.cern.ch//eos/cms/store/.../file.root --events 10 \
-#       [--lumis 278820:1-278820:20] [--threads 1] [--out-dir results] [--input-tier RAW]
+#       [--lumis 278820:1-278820:20] [--threads 1] [--out-dir results] [--input-tier RAW] \
+#       [--events-read results/metrics/input_1.events]
 #
 # The recipe (release, arch, global tag, config) is a recipe/<step>.sh file
 # written by resolve_recipe.py. Exits non-zero if cmsRun fails or processes no event.
 # Writes <out_dir>/metrics/<step>_<job>.tier, "<input format> <output format>"
 # (the output's from the config's kept output module, customise_step.py).
+# --events-read: also write the events cmsRun read there (processed_events.py).
 set -e
 
 THREADS=""
 LUMIS=""
 OUT_DIR=results
 INPUT_TIER="?"
+EVENTS_READ=""
 while [ $# -gt 0 ]; do
     case $1 in
         --step) STEP=$2 ;;
@@ -27,6 +30,7 @@ while [ $# -gt 0 ]; do
         --threads) THREADS=$2 ;;
         --out-dir) OUT_DIR=$2 ;;
         --input-tier) INPUT_TIER=$2 ;;
+        --events-read) EVENTS_READ=$2 ;;
         *) echo "Unknown argument $1" >&2; exit 2 ;;
     esac
     shift 2
@@ -90,6 +94,24 @@ if [ -n "$FAILURE" ]; then
 fi
 
 stat -c%s "$OUTPUT" > "$WORKDIR/$OUT_DIR/metrics/${STEP}_${JOB}.size"
+# The events read, from the log's "Begin processing the 7th record. Run 1, Event
+# 2, LumiSection 3" lines. Only if it has every record (the config's
+# MessageLogger can thin them out): otherwise no list is written.
+if [ -n "$EVENTS_READ" ]; then
+    rm -f "${WORKDIR:?}/${EVENTS_READ:?}"
+    sed -n 's/.*Begin processing the \([0-9]*\)[a-z]* record\. Run \([0-9]*\), Event \([0-9]*\), LumiSection \([0-9]*\).*/\1 \2 \4 \3/p' \
+        cmsRun.log > records.txt
+    if awk '$1 != NR { bad = 1 } END { exit (bad || NR == 0) }' records.txt; then
+        N_READ=$(wc -l < records.txt)
+        if [ -n "${RUNSTEP_EVENTS_TO_PROCESS:-}" ]; then ENDED=selected
+        elif [ "$EVENTS" -ge 0 ] && [ "$N_READ" -ge "$EVENTS" ]; then ENDED=limited
+        else ENDED=all
+        fi
+        { echo "$ENDED"; cut -d' ' -f2- records.txt; } > "$WORKDIR/$EVENTS_READ"
+    else
+        echo "WARNING: the cmsRun log doesn't list every record: no list of the events read"
+    fi
+fi
 OUTPUT_TIER=$(cat output.tier 2>/dev/null || true)
 echo "${INPUT_TIER:-?} ${OUTPUT_TIER:-?}" > "$WORKDIR/$OUT_DIR/metrics/${STEP}_${JOB}.tier"
 cp "$OUTPUT" "$WORKDIR/$OUT_DIR/${STEP}_${JOB}.root"

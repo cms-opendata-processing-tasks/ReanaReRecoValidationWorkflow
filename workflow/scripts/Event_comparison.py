@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 
@@ -8,6 +9,7 @@ import uproot
 from scipy.stats import wilcoxon
 
 # Usage: Event_comparison.py <our nano_merged.root> <reference_matched.root> <branch_comparison.csv> <summary.txt>
+#            [<processed_events.json>]
 #
 # Our RAW input is byte-identical to the official one (same adler32 in DBS)
 # and every step reruns the official release + global tag + configuration,
@@ -22,11 +24,16 @@ from scipy.stats import wilcoxon
 #                can flip that last stored bit)
 #   DIFFERENT  - anything else, incl. differing object multiplicities
 #
-# A collection that is empty in every matched reference event but filled in
-# ours is NOT_IN_REFERENCE: the reference tier doesn't store it (our RECO
-# output compared with an AOD reference: e.g. ZDC rechits), so it can't be
-# compared; listed, not a failure. A reconstruction fault can't empty a
-# collection in every event of the reference.
+# PASS needs every event in both files: the reference holds the events we wrote
+# and those our jobs read or should have read (processed_events.py), so an
+# unmatched event is one the reference doesn't have or one we lost.
+#
+# A collection we fill whose product isn't in the reference files is
+# NOT_IN_REFERENCE: the reference tier doesn't store it (our RECO output
+# compared with an AOD reference: e.g. ZDC rechits), so it can't be compared;
+# listed, not a failure. aod_dump.py's "Stored" tree says which products the
+# files have; one that is there but empty is compared. NanoAOD has no such
+# tree: a collection with branches is stored.
 #
 # A reference-only boolean branch that is False in every matched event is
 # ZERO_FILLED_IN_REFERENCE (a trigger path of another run's menu, filled in
@@ -38,17 +45,27 @@ merged_nano = sys.argv[1]
 reference_root = sys.argv[2]
 branch_report = sys.argv[3]
 summary_file = sys.argv[4]
+processed = json.load(open(sys.argv[5])) if len(sys.argv) > 5 else None
 
 ID_BRANCHES = ["run", "luminosityBlock", "event"]
 MIN_VALUES_FOR_WILCOXON = 10
 # The matched events where any branch differs, with the branches, are written
 # next to the summary, so a failure can be traced to its events (and job).
 differing_events_file = os.path.join(os.path.dirname(os.path.abspath(summary_file)), "differing_events.csv")
+unmatched_events_file = os.path.join(os.path.dirname(os.path.abspath(summary_file)), "unmatched_events.csv")
 
 
 def load(path):
     with uproot.open(path) as f:
         return f["Events"].arrays()
+
+
+def not_stored(path):
+    """The collections aod_dump.py found no product for in the file's inputs."""
+    with uproot.open(path) as f:
+        if "Stored" not in f:
+            return set()
+        return set(name for name, flag in f["Stored"].arrays(library="np").items() if not flag[0])
 
 
 def event_key(arrays):
@@ -139,7 +156,13 @@ def compare_values(a, b):
 ours = load(merged_nano)
 ref = load(reference_root)
 
-_, i_ours, i_ref = np.intersect1d(event_key(ours), event_key(ref), return_indices=True)
+our_keys, ref_keys = event_key(ours), event_key(ref)
+_, i_ours, i_ref = np.intersect1d(our_keys, ref_keys, return_indices=True)
+only_ours = ~np.isin(our_keys, ref_keys)
+only_ref = ~np.isin(ref_keys, our_keys)
+n_only_ours, n_only_ref = int(only_ours.sum()), int(only_ref.sum())
+n_repeated = len(our_keys) - len(np.unique(our_keys))
+n_repeated_ref = len(ref_keys) - len(np.unique(ref_keys))
 ours_m = ours[i_ours]
 ref_m = ref[i_ref]
 
@@ -147,15 +170,12 @@ our_branches = set(ours.fields)
 ref_branches = set(ref.fields)
 common = sorted(our_branches & ref_branches)
 
-# Collections not stored in the reference: its count is 0 in every matched
-# event, ours isn't. Their branches are reported, not compared.
+# Collections we fill and the reference files don't store: their branches are
+# reported, not compared.
 not_in_reference = set()
-for branch in common:
-    if branch.startswith("n") and ours_m[branch].ndim == 1:
-        coll = branch[1:]
-        ref_counts, our_counts = ak.to_numpy(ref_m[branch]), ak.to_numpy(ours_m[branch])
-        if len(ref_counts) and not ref_counts.any() and our_counts.any():
-            not_in_reference |= set(b for b in common if b == branch or b.startswith(coll + "_"))
+for coll in not_stored(reference_root):
+    if "n" + coll in common and ak.to_numpy(ours_m["n" + coll]).any():
+        not_in_reference |= set(b for b in common if b == "n" + coll or b.startswith(coll + "_"))
 
 rows = []
 differing = {}   # matched-event index -> branches that differ there
@@ -217,7 +237,37 @@ summary = [
     "Events in our output:        %d" % len(ours),
     "Events in reference:         %d" % len(ref),
     "Events matched (run, event): %d" % len(i_ours),
-    "Our events not in reference: %d" % (len(ours) - len(i_ours)),
+    "Our events not in reference: %d" % n_only_ours,
+    "Reference events we lost:    %d" % n_only_ref,
+]
+if n_repeated:
+    summary.append("Events repeated in our output: %d" % n_repeated)
+if n_repeated_ref:
+    summary.append("WARNING: events repeated in the reference: %d" % n_repeated_ref)
+
+
+def lumi_counts(arrays):
+    """{(run, lumi): number of events}"""
+    pairs, n = np.unique(np.stack([ak.to_numpy(arrays["run"]), ak.to_numpy(arrays["luminosityBlock"])], axis=1),
+                         axis=0, return_counts=True)
+    return {(int(run), int(lumi)): int(k) for (run, lumi), k in zip(pairs, n)}
+
+
+# The lumi sections our jobs processed in full must have as many events as in
+# the reference; of the others, only the events read are expected.
+short_lumis = []
+if processed is None:
+    summary.append("WARNING: no list of the events our jobs read: events we lost can't be seen")
+else:
+    our_counts, ref_counts = lumi_counts(ours), lumi_counts(ref)
+    complete = [tuple(pair) for pair in processed["complete_lumis"]]
+    short_lumis = [(pair, our_counts.get(pair, 0), ref_counts.get(pair, 0)) for pair in complete
+                   if our_counts.get(pair, 0) != ref_counts.get(pair, 0)]
+    summary.append("Fully processed lumis:       %d, event counts differ in %d" % (len(complete), len(short_lumis)))
+    if processed["unknown_jobs"]:
+        summary.append("WARNING: no list of the events read by jobs %s: events they lost can't be seen"
+                       % ", ".join(map(str, processed["unknown_jobs"])))
+summary += [
     "",
     "Branches compared: %d" % len(common),
 ]
@@ -228,16 +278,46 @@ lumi_mismatch = int(np.sum(ak.to_numpy(ours_m["luminosityBlock"]) != ak.to_numpy
 if lumi_mismatch:
     summary.append("WARNING: %d matched events have a different luminosityBlock" % lumi_mismatch)
 
-if len(i_ours) and counts.get("DIFFERENT", 0) == 0 and counts.get("MISSING_IN_OURS", 0) == 0:
+failures = []
+if not len(i_ours):
+    failures.append("no events in common")
+if n_only_ours:
+    failures.append("%d of our events aren't in the reference" % n_only_ours)
+if n_only_ref:
+    failures.append("%d reference events are missing from our output" % n_only_ref)
+if n_repeated:
+    failures.append("%d events are repeated in our output" % n_repeated)
+if short_lumis and not (n_only_ours or n_only_ref or n_repeated):
+    failures.append("event counts differ in %d fully processed lumis" % len(short_lumis))
+for status in ("DIFFERENT", "MISSING_IN_OURS", "MISSING_IN_REFERENCE"):
+    if counts.get(status, 0):
+        failures.append("%d branches %s" % (counts[status], status))
+if not failures:
     # Tier-neutral: also used for AOD comparisons (flattened by aod_dump.py).
     verdict = "PASS: output reproduces the official reference" + (
         " (up to stored float precision)" if counts.get("PRECISION", 0) else " bit-for-bit")
 else:
-    verdict = "FAIL: see DIFFERENT / MISSING branches below"
+    verdict = "FAIL: " + "; ".join(failures)
 summary += ["", verdict]
 if not_in_reference:
     collections = sorted(set(b[1:] for b in not_in_reference if b.startswith("n") and not "_" in b))
     summary.append("Not stored in the reference, so not compared: %s" % ", ".join(collections))
+
+with open(unmatched_events_file, "w") as out:
+    out.write("run,luminosityBlock,event,missing_in\n")
+    for arrays, mask, missing_in in ((ours, only_ours, "reference"), (ref, only_ref, "ours")):
+        columns = [ak.to_numpy(arrays[name])[mask].tolist() for name in ID_BRANCHES]
+        for row in sorted(zip(*columns)):
+            out.write("%d,%d,%d,%s\n" % (row + (missing_in,)))
+if n_only_ours or n_only_ref:
+    summary += ["", "Unmatched events are listed in %s." % os.path.basename(unmatched_events_file)]
+if short_lumis:
+    summary += ["", "Fully processed lumis whose event counts differ (events we lost, or a lumi whose RAW events",
+                "are spread over files we didn't read):"]
+    for (run, lumi), n_ours, n_ref in short_lumis[:20]:
+        summary.append("  run %d lumi %d: %d events, %d in the reference" % (run, lumi, n_ours, n_ref))
+    if len(short_lumis) > 20:
+        summary.append("  ... and %d more" % (len(short_lumis) - 20))
 
 ids = {name: ak.to_numpy(ours_m[name]) for name in ID_BRANCHES}
 with open(differing_events_file, "w") as out:
@@ -280,6 +360,9 @@ if len(valued):
 missing = df[df["status"] == "MISSING_IN_OURS"]["branch"].tolist()
 if missing:
     summary += ["", "Branches in the reference but missing from our output:", "  " + ", ".join(missing)]
+extra = df[df["status"] == "MISSING_IN_REFERENCE"]["branch"].tolist()
+if extra:
+    summary += ["", "Branches in our output but missing from the reference:", "  " + ", ".join(extra)]
 
 print("\n".join(summary))
 with open(summary_file, "w") as f:

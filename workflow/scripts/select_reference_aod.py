@@ -1,3 +1,4 @@
+import json
 import struct
 import sys
 import time
@@ -7,24 +8,29 @@ import numpy as np
 import uproot
 
 # Usage: select_reference_aod.py <ours_flat.root> <reference_urls.txt> <reference_files.txt> <reference_events.txt>
+#            <processed_events.json>
 #
 # AOD-tier counterpart of select_reference.py. Official AOD/RECO records are
 # EDM files (thousands of them), where reading event IDs of every event
 # would be slow. Instead each file's LuminosityBlocks tree - one entry per
 # lumi section - is scanned for our (run, lumi) pairs, which needs only a
-# few kB per file. Outputs the files holding our lumi sections, and our
-# event list ("run:event"), for aod_dump.py to read the same events from them.
+# few kB per file. Outputs the files holding our lumi sections, and the
+# events aod_dump.py reads from them: ours, plus those our jobs read or should
+# have read (processed_events.py), so that events we lost are in the reference.
 ours_flat = sys.argv[1]
 urls_file = sys.argv[2]
 files_out = sys.argv[3]
 events_out = sys.argv[4]
+processed = json.load(open(sys.argv[5]))
+complete_lumis = set(tuple(l) for l in processed["complete_lumis"])
 
 with uproot.open(ours_flat) as f:
     ours = f["Events"].arrays(["run", "luminosityBlock", "event"], library="np")
-pairs = sorted(set(zip(ours["run"].tolist(), ours["luminosityBlock"].tolist())))
-print("Our file: %d events in %d (run, lumi) sections" % (len(ours["run"]), len(pairs)))
-if not pairs:
+our_lumis = set(zip(ours["run"].tolist(), ours["luminosityBlock"].tolist()))
+print("Our file: %d events in %d (run, lumi) sections" % (len(ours["run"]), len(our_lumis)))
+if not our_lumis:
     raise ValueError(ours_flat + " has no events")
+pairs = sorted(our_lumis | complete_lumis | set((r, l) for r, l, _ in processed["partial_events"]))
 # LuminosityBlockAuxiliary stores its id as big-endian (run, lumi) uint32s.
 patterns = [struct.pack(">II", run, lumi) for run, lumi in pairs]
 
@@ -60,6 +66,8 @@ if not hits:
 
 with open(files_out, "w") as f:
     f.write("\n".join(url for url, _ in hits) + "\n")
+events = set(zip(ours["run"].tolist(), ours["event"].tolist())) | set((r, e) for r, _, e in processed["partial_events"])
 with open(events_out, "w") as f:
-    f.write("\n".join("%d:%d" % (r, e) for r, e in zip(ours["run"].tolist(), ours["event"].tolist())) + "\n")
-print("Wrote %d reference files and %d events" % (len(hits), len(ours["run"])))
+    f.writelines("%d:%d:all\n" % pair for pair in sorted(complete_lumis))
+    f.writelines("%d:%d\n" % pair for pair in sorted(events))
+print("Wrote %d reference files, %d whole lumi sections and %d events" % (len(hits), len(complete_lumis), len(events)))

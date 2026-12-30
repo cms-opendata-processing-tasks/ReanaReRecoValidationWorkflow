@@ -25,10 +25,15 @@ rule dump_ours:
 rule select_reference_aod:
     input:
         ours="results/ours_flat.root",
-        reference_urls="reference_urls.txt"
+        reference_urls="reference_urls.txt",
+        job_inputs=JOB_INPUTS
     output:
+        processed="results/processed_events.json",
         files="results/reference_files.txt",
         events="results/reference_events.txt"
+    params:
+        n_jobs=len(cfg.jobs),
+        plan=PROCESSED_PLAN
     container:
         PYTHON_CONTAINER
     resources:
@@ -37,7 +42,9 @@ rule select_reference_aod:
         """
         set -e
         source workflow/scripts/python_libs.sh uproot awkward numpy xrootd fsspec-xrootd
-        python3 workflow/scripts/select_reference_aod.py {input.ours} {input.reference_urls} {output.files} {output.events}
+        python3 workflow/scripts/processed_events.py {output.processed} {params.n_jobs} results/metrics {params.plan}
+        python3 workflow/scripts/select_reference_aod.py {input.ours} {input.reference_urls} {output.files} \\
+            {output.events} {output.processed}
         """
 
 rule dump_reference:
@@ -57,7 +64,8 @@ rule dump_reference:
 rule compare_aod:
     input:
         ours="results/ours_flat.root",
-        reference="results/reference_matched.root"
+        reference="results/reference_matched.root",
+        processed="results/processed_events.json"
     output:
         branch_report="results/branch_comparison.csv",
         summary="results/comparison_summary.txt",
@@ -72,11 +80,13 @@ rule compare_aod:
         """
         set -e
         source workflow/scripts/python_libs.sh uproot awkward numpy pandas scipy matplotlib
-        python3 workflow/scripts/Event_comparison.py {input.ours} {input.reference} {output.branch_report} {output.summary}
+        python3 workflow/scripts/Event_comparison.py {input.ours} {input.reference} {output.branch_report} {output.summary} \\
+            {input.processed}
         python3 workflow/scripts/Plotting.py {input.ours} {input.reference} {output.branch_report} {output.plots}
         mkdir -p {params.eos_results}/plots
         cp {input.ours} {input.reference} {output.branch_report} {output.summary} {params.eos_results}/
         if [ -f results/differing_events.csv ]; then cp results/differing_events.csv {params.eos_results}/; fi
+        if [ -f results/unmatched_events.csv ]; then cp results/unmatched_events.csv {params.eos_results}/; fi
         cp -r {output.plots}/. {params.eos_results}/plots/
         """
 

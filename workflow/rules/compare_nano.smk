@@ -29,14 +29,18 @@ rule merge_nano:
 rule histogram_results:
     input:
         merged_nano="results/nano_merged.root",
-        reference_urls="reference_urls.txt"
+        reference_urls="reference_urls.txt",
+        job_inputs=JOB_INPUTS
     output:
+        processed="results/processed_events.json",
         reference="results/reference_matched.root",
         branch_report="results/branch_comparison.csv",
         summary="results/comparison_summary.txt",
         plots=directory("results/plots")
     params:
-        eos_results=cfg.eos_path + "/results"
+        eos_results=cfg.eos_path + "/results",
+        n_jobs=len(cfg.jobs),
+        plan=PROCESSED_PLAN
     container:
         PYTHON_CONTAINER
     resources:
@@ -45,12 +49,16 @@ rule histogram_results:
         """
         set -e
         source workflow/scripts/python_libs.sh uproot awkward numpy pandas scipy matplotlib xrootd fsspec-xrootd
-        python3 workflow/scripts/select_reference.py {input.merged_nano} {input.reference_urls} {output.reference}
-        python3 workflow/scripts/Event_comparison.py {input.merged_nano} {output.reference} {output.branch_report} {output.summary}
+        python3 workflow/scripts/processed_events.py {output.processed} {params.n_jobs} results/metrics {params.plan}
+        python3 workflow/scripts/select_reference.py {input.merged_nano} {input.reference_urls} {output.reference} \\
+            {output.processed}
+        python3 workflow/scripts/Event_comparison.py {input.merged_nano} {output.reference} {output.branch_report} {output.summary} \\
+            {output.processed}
         python3 workflow/scripts/Plotting.py {input.merged_nano} {output.reference} {output.branch_report} {output.plots}
         mkdir -p {params.eos_results}/plots
         cp {output.reference} {output.branch_report} {output.summary} {params.eos_results}/
         if [ -f results/differing_events.csv ]; then cp results/differing_events.csv {params.eos_results}/; fi
+        if [ -f results/unmatched_events.csv ]; then cp results/unmatched_events.csv {params.eos_results}/; fi
         cp -r {output.plots}/. {params.eos_results}/plots/
         """
 

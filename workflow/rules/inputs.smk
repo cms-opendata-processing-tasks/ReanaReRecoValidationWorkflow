@@ -56,6 +56,10 @@ rule plan_inputs:
             --lumis "{cfg.lumis_to_process}" --jobs-per-file {cfg.jobs_per_file}
         """
 
+# The plan, for processed_events.py: with lumis_to_process its ranges can name
+# lumi sections the files don't have, so they aren't used.
+PROCESSED_PLAN = "" if cfg.lumis_to_process else JOB_INPUTS
+
 # All files of the reference record (or of reference_file_list); which hold
 # our events is only known once our output exists.
 if cfg.reference_urls:
