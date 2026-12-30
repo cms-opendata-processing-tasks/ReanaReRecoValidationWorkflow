@@ -47,6 +47,9 @@ else:
         "compute_backend": "htcondorcern",
         "htcondor_max_runtime": cfg.htcondor_max_runtime,
         "htcondor_request_memory": "%d GB" % cfg.step_memory_gb,
+        # REANA sets no requirement itself, and the CMSSW images are x86 only:
+        # on another architecture they fail with "Exec format error".
+        "htcondor_requirements": '(Arch =?= "X86_64")',
     }
 # The comparison jobs (Kubernetes) load a workflow's flattened events at once.
 COMPARISON_RESOURCES = {"kubernetes_memory_limit": cfg.comparison_memory} if cfg.comparison_memory else {}

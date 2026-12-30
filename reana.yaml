@@ -31,7 +31,8 @@ inputs:
     store_outputs: false
     # Optional: an EOS directory caching step outputs between runs (empty: off).
     cache_dir: ""
-    htcondor_max_runtime: "longlunch"
+    # 8 hours. longlunch (2 h) is too short for 500 events of 2016 reco on slower nodes.
+    htcondor_max_runtime: "workday"
     # Where cmsRun steps run (htcondorcern, or kubernetes with reana_compat "none")
     # and their memory in GB (HTCondor request or Kubernetes limit).
     step_backend: "htcondorcern"

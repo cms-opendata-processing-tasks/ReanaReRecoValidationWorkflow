@@ -22,6 +22,8 @@ rule resolve_recipe:
         PYTHON_CONTAINER
     shell:
         """
+        set -e
+        source workflow/scripts/python_libs.sh xrootd
         python3 workflow/scripts/resolve_recipe.py {input.metadata} {input.provenance} recipe {params.steps} \\
             --override '{params.override}' --images '{params.images}'
         """

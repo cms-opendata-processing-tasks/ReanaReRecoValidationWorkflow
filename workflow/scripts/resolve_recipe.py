@@ -20,7 +20,8 @@ collision type (RunPromptReco.py), overridable as recipe_override's "prompt".
 Writes, per step, <out_dir>/<step>.json (the recipe, with each value's source,
 and any earlier pass under "passes"), <out_dir>/<step>.sh (the same recipe as
 shell, which run_step.sh and stage_input.sh source: the SLC5 image has no
-JSON parser), <out_dir>/<step>_prompt.sh for a prompt pass, and
+JSON parser), <out_dir>/<step>_prompt.sh for a prompt pass, <out_dir>/<step>_config.py
+for a config on EOS (copied here: old releases' xrdcp crashes on HTCondor nodes), and
 <out_dir>/<step>.passes ("<pass> <recipe .sh>" per cmsRun pass, in order).
 """
 import argparse
@@ -229,12 +230,21 @@ def config_record_uri(recid):
     return files[0]["uri"]
 
 
+def save_config(recipe, out_dir):
+    """Copies a config on EOS to <out_dir>/<step>_config.py, its "path"."""
+    config = recipe.values["config"]
+    if config["kind"] == "xrootd":
+        from copy_input import copy    # needs the XRootD package
+        config["path"] = os.path.join(out_dir, recipe.step + "_config.py")
+        copy(config["uri"], config["path"])
+
+
 def fetch_lines(step, config, release, global_tag):
     """Shell lines writing <step>_config.py in the step's CMSSW area (after cmsenv)."""
     out = step + "_config.py"
     kind = config["kind"]
     if kind == "xrootd":
-        return ['xrdcp -f "%s" %s' % (config["uri"], out)]
+        return ['cp "$WORKDIR/%s" %s' % (config["path"], out)]    # save_config's copy
     if kind == "url":
         return ['curl -sSfL -o %s "%s"' % (out, config["uri"])]
     if kind == "workspace_file":
@@ -346,11 +356,13 @@ def main():
     os.makedirs(args.out_dir, exist_ok=True)
     for step in args.steps.split(","):
         recipe = resolve(step, meta, provenance, overrides.get(step, {}), images.get(step, ""))
+        save_config(recipe, args.out_dir)
         out = recipe_dict(recipe)
         passes = []
         if recipe.earlier:
             # Same job, so the same image as the step.
             prompt = resolve_prompt(meta, recipe.earlier, overrides.get("prompt", {}), images.get(step, ""))
+            save_config(prompt, args.out_dir)
             out["passes"] = [recipe_dict(prompt)]
             prompt_sh = os.path.join(args.out_dir, step + "_prompt.sh")
             with open(prompt_sh, "w") as f:
